@@ -1,7 +1,9 @@
 import json
+import mimetypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from streamer import StreamManager, capture_preview_jpeg, load_config, save_config
+from streamer import StreamManager, capture_preview_jpeg, load_config, resolve_logo_path, save_config
 
 manager = StreamManager()
 
@@ -33,6 +35,9 @@ HTML_PAGE = """<!DOCTYPE html>
     .handle-ne { top: -6px; right: -6px; cursor: nesw-resize; }
     .handle-sw { bottom: -6px; left: -6px; cursor: nesw-resize; }
     .handle-se { bottom: -6px; right: -6px; cursor: nwse-resize; }
+    .logo-stage { position: relative; width: 100%; max-width: 300px; aspect-ratio: 9 / 16; background: #020617; border: 1px solid #475569; border-radius: 8px; overflow: hidden; user-select: none; touch-action: none; margin-top: 8px; }
+    .logo-box { position: absolute; border: 2px dashed #ec4899; box-sizing: border-box; cursor: move; }
+    .logo-handle { position: absolute; width: 14px; height: 14px; right: -7px; bottom: -7px; background: #ec4899; border: 1px solid #500724; border-radius: 2px; cursor: nwse-resize; }
     .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.85rem; font-weight: 600; }
     .stopped { background: #475569; }
     .running { background: #16a34a; }
@@ -200,7 +205,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
       <div style="margin-top:14px;">
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; flex-wrap:wrap; gap:8px;">
-          <span style="font-size:0.85rem; color:#94a3b8;">Vista previa final (con recorte, escala y rotación aplicados):</span>
+          <span style="font-size:0.85rem; color:#94a3b8;">Vista previa final (con recorte, escala, rotación y logo aplicados):</span>
           <div style="display:flex; gap:8px;">
             <button type="button" class="btn-save" style="padding:6px 12px; font-size:0.8rem;" onclick="loadRealPreview('youtube')">Vista Previa YouTube</button>
             <button type="button" class="btn-ig" style="padding:6px 12px; font-size:0.8rem;" onclick="loadRealPreview('instagram')">Vista Previa Instagram (9:16)</button>
@@ -209,6 +214,59 @@ HTML_PAGE = """<!DOCTYPE html>
         <img id="previewImg" alt="Vista previa" style="max-width:420px; max-height:420px; width:auto; border-radius:6px; border:1px solid #475569; display:none;" />
         <div id="previewError" style="color:#fca5a5; font-size:0.8rem; margin-top:4px;"></div>
       </div>
+
+      <hr style="border:0; border-top:1px solid #334155; margin:16px 0;" />
+      <h3 style="margin:0 0 6px; font-size:1rem;">Logo sobre el Video (logo.png)</h3>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0; margin-top:6px;">
+        <input id="logo_enabled" type="checkbox" style="width:auto;" onchange="updateLogoPreview()" />
+        Mostrar logo en la transmisión
+      </label>
+      <div class="grid2" style="margin-top:8px;">
+        <div>
+          <label>Archivo de logo (relativo o ruta completa)</label>
+          <input id="logo_path" type="text" placeholder="logo.png" />
+        </div>
+        <div>
+          <label>Tamaño / Ancho del logo (%): <span id="logoScaleVal">18</span>%</label>
+          <input id="logo_scale_range" type="range" min="3" max="70" step="1" value="18" style="padding:0;" oninput="syncLogoScale(this.value)" />
+        </div>
+        <div>
+          <label>Posición X (%)</label>
+          <input id="logo_x_pct" type="number" min="0" max="98" step="1" oninput="updateLogoPreview()" />
+        </div>
+        <div>
+          <label>Posición Y (%)</label>
+          <input id="logo_y_pct" type="number" min="0" max="98" step="1" oninput="updateLogoPreview()" />
+        </div>
+      </div>
+      <div style="margin-top:8px;">
+        <label style="display:inline-block; margin:0 8px 0 0;">Escala exacta (%):</label>
+        <input id="logo_scale_pct" type="number" min="3" max="70" step="1" style="width:90px; display:inline-block; padding:6px 8px;" oninput="syncLogoScale(this.value)" />
+      </div>
+      <div class="row" style="margin-top:10px; gap:6px;">
+        <button type="button" class="btn-ig" style="padding:6px 10px; font-size:0.78rem;" onclick="setLogoCanvasMode('instagram')">Canvas Vertical (Instagram 9:16)</button>
+        <button type="button" class="btn-save" style="padding:6px 10px; font-size:0.78rem;" onclick="setLogoCanvasMode('youtube')">Canvas Horizontal (YouTube 16:9)</button>
+        <button type="button" class="btn-muted" style="padding:6px 10px; font-size:0.78rem;" onclick="loadLogoBg()">Cargar Fondo de Cámara</button>
+      </div>
+      <div class="row" style="margin-top:8px; gap:6px;">
+        <button type="button" class="btn-muted" style="padding:5px 9px; font-size:0.75rem;" onclick="placeLogoPreset('tl')">Sup. Izq</button>
+        <button type="button" class="btn-muted" style="padding:5px 9px; font-size:0.75rem;" onclick="placeLogoPreset('tr')">Sup. Der</button>
+        <button type="button" class="btn-muted" style="padding:5px 9px; font-size:0.75rem;" onclick="placeLogoPreset('bl')">Inf. Izq</button>
+        <button type="button" class="btn-muted" style="padding:5px 9px; font-size:0.75rem;" onclick="placeLogoPreset('br')">Inf. Der</button>
+        <button type="button" class="btn-muted" style="padding:5px 9px; font-size:0.75rem;" onclick="placeLogoPreset('center')">Centrar</button>
+      </div>
+      <div id="logoStage" class="logo-stage">
+        <img id="logoBgImg" alt="Fondo de pantalla" draggable="false" style="display:none; width:100%; height:100%; object-fit:fill; pointer-events:none;" />
+        <div id="logoPlaceholder" style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:16px; text-align:center; color:#64748b; font-size:0.8rem; pointer-events:none;">
+          Arrastrá el logo y escalalo desde su esquina inferior derecha (opcional: tocá "Cargar Fondo de Cámara")
+        </div>
+        <div id="logoBox" class="logo-box">
+          <img id="logoOverlayImg" alt="Logo" draggable="false" style="width:100%; height:auto; display:block; pointer-events:none;" />
+          <div id="logoResizeHandle" class="logo-handle" data-logo-resize="1"></div>
+        </div>
+      </div>
+      <div id="logoReadout" style="font-size:0.8rem; color:#f9a8d4; margin-top:6px;"></div>
+      <div id="logoBgError" style="color:#fca5a5; font-size:0.8rem; margin-top:4px;"></div>
 
       <hr style="border:0; border-top:1px solid #334155; margin:16px 0;" />
       <h3 style="margin:0 0 6px; font-size:1rem;">Jugadas y Google Drive (rclone)</h3>
@@ -279,6 +337,12 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('crop_h_pct').value = cfg.crop_h_pct ?? 100;
       document.getElementById('lens_k1').value = cfg.lens_k1 ?? 0;
       document.getElementById('output_scale').value = cfg.output_scale || '1280x720';
+      document.getElementById('logo_enabled').checked = !!cfg.logo_enabled;
+      document.getElementById('logo_path').value = cfg.logo_path || 'logo.png';
+      document.getElementById('logo_x_pct').value = cfg.logo_x_pct ?? 5;
+      document.getElementById('logo_y_pct').value = cfg.logo_y_pct ?? 5;
+      document.getElementById('logo_scale_pct').value = cfg.logo_scale_pct ?? 18;
+      document.getElementById('logo_scale_range').value = cfg.logo_scale_pct ?? 18;
       document.getElementById('replay_enabled').checked = cfg.replay_enabled !== false;
       document.getElementById('gdrive_enabled').checked = cfg.gdrive_enabled !== false;
       document.getElementById('gdrive_remote').value = cfg.gdrive_remote || 'gdrive';
@@ -287,7 +351,128 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('gpio_button_enabled').checked = !!cfg.gpio_button_enabled;
       document.getElementById('gpio_button_pin').value = cfg.gpio_button_pin ?? 17;
       updatePreview();
+      setLogoCanvasMode((cfg.stream_target || 'instagram') === 'youtube' ? 'youtube' : 'instagram');
+      loadLogoImage();
       loadSourcePreview(true);
+    }
+
+    let logoCanvasMode = 'instagram';
+
+    function setLogoCanvasMode(mode) {
+      logoCanvasMode = mode === 'youtube' ? 'youtube' : 'instagram';
+      const stage = document.getElementById('logoStage');
+      if (logoCanvasMode === 'instagram') {
+        const parts = (document.getElementById('instagram_scale').value || '720x1280').toLowerCase().split('x');
+        const w = Number(parts[0]) || 720;
+        const h = Number(parts[1]) || 1280;
+        stage.style.aspectRatio = `${w} / ${h}`;
+        stage.style.maxWidth = '300px';
+      } else {
+        const outScale = document.getElementById('output_scale').value || '1280x720';
+        let w = 1280, h = 720;
+        if (outScale.includes('x')) {
+          const parts = outScale.toLowerCase().split('x');
+          w = Number(parts[0]) || 1280;
+          h = Number(parts[1]) || 720;
+        }
+        stage.style.aspectRatio = `${w} / ${h}`;
+        stage.style.maxWidth = '520px';
+      }
+      updateLogoPreview();
+    }
+
+    function loadLogoImage() {
+      const img = document.getElementById('logoOverlayImg');
+      img.onload = () => updateLogoPreview();
+      img.src = '/api/logo?t=' + Date.now();
+    }
+
+    async function loadLogoBg() {
+      await saveConfig(true);
+      loadLogoImage();
+      const errEl = document.getElementById('logoBgError');
+      const bg = document.getElementById('logoBgImg');
+      const ph = document.getElementById('logoPlaceholder');
+      errEl.textContent = 'Cargando fondo...';
+      const res = await fetch('/api/preview?target=' + encodeURIComponent(logoCanvasMode) + '&no_logo=1&t=' + Date.now());
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        errEl.textContent = data.error || 'No se pudo cargar el fondo.';
+        return;
+      }
+      const blob = await res.blob();
+      bg.onload = () => {
+        bg.style.display = 'block';
+        ph.style.display = 'none';
+        updateLogoPreview();
+      };
+      bg.src = URL.createObjectURL(blob);
+      errEl.textContent = '';
+    }
+
+    function syncLogoScale(val) {
+      const s = Math.max(3, Math.min(70, Math.round(Number(val || 18))));
+      document.getElementById('logo_scale_pct').value = s;
+      document.getElementById('logo_scale_range').value = s;
+      updateLogoPreview();
+    }
+
+    function getLogoBoxPctBounds() {
+      const stage = document.getElementById('logoStage');
+      const box = document.getElementById('logoBox');
+      const sw = stage.clientWidth || 300;
+      const sh = stage.clientHeight || 533;
+      const bwPct = (box.offsetWidth / sw) * 100;
+      const bhPct = (box.offsetHeight / sh) * 100;
+      return { bwPct, bhPct };
+    }
+
+    function getLogoState() {
+      const s = Math.max(3, Math.min(70, Number(document.getElementById('logo_scale_pct').value || 18)));
+      const x = Math.max(0, Math.min(98, Number(document.getElementById('logo_x_pct').value || 0)));
+      const y = Math.max(0, Math.min(98, Number(document.getElementById('logo_y_pct').value || 0)));
+      return { x, y, s };
+    }
+
+    function setLogoState(x, y, s) {
+      s = Math.max(3, Math.min(70, Math.round(s)));
+      document.getElementById('logo_scale_pct').value = s;
+      document.getElementById('logo_scale_range').value = s;
+      document.getElementById('logoBox').style.width = s + '%';
+      const { bwPct, bhPct } = getLogoBoxPctBounds();
+      const maxX = Math.max(0, 100 - bwPct);
+      const maxY = Math.max(0, 100 - bhPct);
+      x = Math.max(0, Math.min(maxX, Math.round(x * 10) / 10));
+      y = Math.max(0, Math.min(maxY, Math.round(y * 10) / 10));
+      document.getElementById('logo_x_pct').value = Math.round(x);
+      document.getElementById('logo_y_pct').value = Math.round(y);
+      updateLogoPreview();
+    }
+
+    function placeLogoPreset(preset) {
+      const s = Number(document.getElementById('logo_scale_pct').value || 18);
+      document.getElementById('logoBox').style.width = s + '%';
+      const { bwPct, bhPct } = getLogoBoxPctBounds();
+      const margin = 4;
+      if (preset === 'tl') setLogoState(margin, margin, s);
+      else if (preset === 'tr') setLogoState(Math.max(0, 100 - bwPct - margin), margin, s);
+      else if (preset === 'bl') setLogoState(margin, Math.max(0, 100 - bhPct - margin), s);
+      else if (preset === 'br') setLogoState(Math.max(0, 100 - bwPct - margin), Math.max(0, 100 - bhPct - margin), s);
+      else setLogoState(Math.max(0, (100 - bwPct) / 2), Math.max(0, (100 - bhPct) / 2), s);
+    }
+
+    function updateLogoPreview() {
+      const { x, y, s } = getLogoState();
+      const box = document.getElementById('logoBox');
+      const enabled = document.getElementById('logo_enabled').checked;
+      box.style.width = s + '%';
+      box.style.left = x + '%';
+      box.style.top = y + '%';
+      box.style.opacity = enabled ? '1' : '0.35';
+      document.getElementById('logoScaleVal').textContent = String(Math.round(s));
+      document.getElementById('logoReadout').textContent =
+        `Logo (${logoCanvasMode === 'instagram' ? 'Vertical 9:16' : 'Horizontal 16:9'}): X=${Math.round(x)}% · Y=${Math.round(y)}% · Ancho=${Math.round(s)}%` +
+        (enabled ? '' : ' (desactivado)');
     }
 
     function getCropState() {
@@ -434,6 +619,59 @@ HTML_PAGE = """<!DOCTYPE html>
       stage.addEventListener('pointercancel', endDrag);
     })();
 
+    (function initLogoInteraction() {
+      const stage = document.getElementById('logoStage');
+      const box = document.getElementById('logoBox');
+      let drag = null;
+
+      function pointerToPct(ev) {
+        const rect = stage.getBoundingClientRect();
+        const px = Math.max(0, Math.min(100, ((ev.clientX - rect.left) / rect.width) * 100));
+        const py = Math.max(0, Math.min(100, ((ev.clientY - rect.top) / rect.height) * 100));
+        return { px, py };
+      }
+
+      stage.addEventListener('pointerdown', (ev) => {
+        const isResize = ev.target && ev.target.dataset && ev.target.dataset.logoResize;
+        const isBox = ev.target === box || box.contains(ev.target);
+        if (!isBox && !isResize) return;
+        const { px, py } = pointerToPct(ev);
+        const orig = getLogoState();
+        drag = {
+          mode: isResize ? 'resize' : 'move',
+          startPx: px,
+          startPy: py,
+          orig,
+        };
+        stage.setPointerCapture(ev.pointerId);
+        ev.preventDefault();
+      });
+
+      stage.addEventListener('pointermove', (ev) => {
+        if (!drag) return;
+        const { px, py } = pointerToPct(ev);
+        if (drag.mode === 'move') {
+          const dx = px - drag.startPx;
+          const dy = py - drag.startPy;
+          setLogoState(drag.orig.x + dx, drag.orig.y + dy, drag.orig.s);
+        } else {
+          const newScale = Math.max(3, Math.min(70, px - drag.orig.x));
+          setLogoState(drag.orig.x, drag.orig.y, newScale);
+        }
+      });
+
+      function endDrag(ev) {
+        if (!drag) return;
+        drag = null;
+        if (stage.hasPointerCapture(ev.pointerId)) {
+          stage.releasePointerCapture(ev.pointerId);
+        }
+      }
+
+      stage.addEventListener('pointerup', endDrag);
+      stage.addEventListener('pointercancel', endDrag);
+    })();
+
     async function loadRealPreview(target = 'auto') {
       await saveConfig(true);
       const errEl = document.getElementById('previewError');
@@ -475,6 +713,11 @@ HTML_PAGE = """<!DOCTYPE html>
         crop_h_pct: Number(document.getElementById('crop_h_pct').value || 100),
         lens_k1: Number(document.getElementById('lens_k1').value || 0),
         output_scale: document.getElementById('output_scale').value,
+        logo_enabled: document.getElementById('logo_enabled').checked,
+        logo_path: document.getElementById('logo_path').value.trim() || 'logo.png',
+        logo_x_pct: Number(document.getElementById('logo_x_pct').value || 0),
+        logo_y_pct: Number(document.getElementById('logo_y_pct').value || 0),
+        logo_scale_pct: Number(document.getElementById('logo_scale_pct').value || 18),
         replay_enabled: document.getElementById('replay_enabled').checked,
         gdrive_enabled: document.getElementById('gdrive_enabled').checked,
         gdrive_remote: document.getElementById('gdrive_remote').value,
@@ -601,11 +844,28 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif parsed.path == "/api/config":
             self._send_json(200, load_config())
+        elif parsed.path == "/api/logo":
+            logo_file = resolve_logo_path(load_config(), ignore_enabled=True)
+            if not logo_file:
+                self._send_json(404, {"error": "No se encontró el archivo de logo."})
+                return
+            data = Path(logo_file).read_bytes()
+            ctype, _ = mimetypes.guess_type(logo_file)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype or "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif parsed.path == "/api/preview":
             try:
                 qs = parse_qs(parsed.query)
                 preview_target = qs.get("target", ["auto"])[0]
-                jpeg_bytes = capture_preview_jpeg(load_config(), preview_target=preview_target)
+                no_logo = qs.get("no_logo", ["0"])[0] == "1"
+                jpeg_bytes = capture_preview_jpeg(
+                    load_config(),
+                    preview_target=preview_target,
+                    include_logo=not no_logo,
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(jpeg_bytes)))
@@ -643,6 +903,7 @@ class Handler(BaseHTTPRequestHandler):
                 "instagram_scale", "instagram_bitrate", "instagram_fps", "instagram_rotate",
                 "dry_run", "video_mode", "audio_mode", "vf_enabled", "crop_x_pct",
                 "crop_y_pct", "crop_w_pct", "crop_h_pct", "lens_k1", "output_scale",
+                "logo_enabled", "logo_path", "logo_x_pct", "logo_y_pct", "logo_scale_pct",
                 "replay_enabled", "gdrive_enabled", "gdrive_remote", "gdrive_folder",
                 "rclone_path", "gpio_button_enabled", "gpio_button_pin"
             ):

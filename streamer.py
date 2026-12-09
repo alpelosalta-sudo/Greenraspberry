@@ -16,6 +16,7 @@ from stream_common import (
     DEFAULT_INSTAGRAM_RTMPS_URL,
     DEFAULT_YOUTUBE_RTMP_URL,
     build_instagram_letterbox_filters,
+    build_logo_overlay_steps,
     build_rtsp_input_args,
     build_stream_command,
     build_youtube_scale_filters,
@@ -59,6 +60,11 @@ CONFIG_DEFAULTS = {
     "crop_h_pct": 100,
     "lens_k1": 0.0,
     "output_scale": "1280x720",
+    "logo_enabled": False,
+    "logo_path": "logo.png",
+    "logo_x_pct": 5.0,
+    "logo_y_pct": 5.0,
+    "logo_scale_pct": 18.0,
     "reconnect_delay_seconds": 5,
     "ffmpeg_path": "ffmpeg",
     "web_port": 5000,
@@ -155,7 +161,20 @@ def build_pre_filters(cfg: dict) -> list[str]:
     return vf_filters
 
 
-def build_vf_filters(cfg: dict, preview_target: str = "youtube") -> list[str]:
+def resolve_logo_path(cfg: dict, *, ignore_enabled: bool = False) -> str | None:
+    """Resolve logo image path if enabled and present on disk."""
+    if not ignore_enabled and not bool(cfg.get("logo_enabled", False)):
+        return None
+    raw = str(cfg.get("logo_path", "logo.png") or "").strip() or "logo.png"
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = BASE_DIR / candidate
+    if candidate.is_file():
+        return str(candidate)
+    return None
+
+
+def build_vf_filters(cfg: dict, preview_target: str = "youtube", *, include_pix_fmt: bool = True) -> list[str]:
     """Build full video filter list for previewing source, YouTube, or Instagram output."""
     if preview_target == "source":
         if bool(cfg.get("vf_enabled", False)):
@@ -168,25 +187,25 @@ def build_vf_filters(cfg: dict, preview_target: str = "youtube") -> list[str]:
     if preview_target == "instagram":
         ig_w, ig_h = parse_dimensions(cfg.get("instagram_scale", "720x1280"), default=(720, 1280))
         ig_rotate = normalize_rotation(cfg.get("instagram_rotate", 0))
-        return pre + build_instagram_letterbox_filters(ig_w, ig_h, rotate=ig_rotate)
-
-    if not pre:
-        out_scale = cfg.get("output_scale", "original")
-        if not bool(cfg.get("vf_enabled", False)):
-            return []
-        if out_scale and out_scale != "original" and "x" in out_scale:
-            w, h = parse_dimensions(out_scale, default=(1280, 720))
-            return build_youtube_scale_filters(w, h)
-        return []
+        return pre + build_instagram_letterbox_filters(
+            ig_w, ig_h, rotate=ig_rotate, include_pix_fmt=include_pix_fmt
+        )
 
     out_scale = cfg.get("output_scale", "original")
-    if out_scale and out_scale != "original" and "x" in out_scale:
+    has_scale = bool(out_scale and out_scale != "original" and "x" in out_scale)
+    if not pre and not bool(cfg.get("vf_enabled", False)):
+        if has_scale:
+            w, h = parse_dimensions(out_scale, default=(1280, 720))
+            return build_youtube_scale_filters(w, h, include_pix_fmt=include_pix_fmt)
+        return []
+
+    if has_scale:
         w, h = parse_dimensions(out_scale, default=(1280, 720))
-        return pre + build_youtube_scale_filters(w, h)
+        return pre + build_youtube_scale_filters(w, h, include_pix_fmt=include_pix_fmt)
     return pre
 
 
-def capture_preview_jpeg(cfg: dict, preview_target: str = "auto") -> bytes:
+def capture_preview_jpeg(cfg: dict, preview_target: str = "auto", include_logo: bool = True) -> bytes:
     """Captura un frame aplicando los filtros actuales y devuelve bytes JPEG."""
     ffmpeg_bin = resolve_ffmpeg_bin(cfg.get("ffmpeg_path", "ffmpeg"))
     source_mode = cfg.get("source_mode", "rtsp")
@@ -200,6 +219,12 @@ def capture_preview_jpeg(cfg: dict, preview_target: str = "auto") -> bytes:
     else:
         effective_preview = "youtube"
 
+    logo_path = (
+        resolve_logo_path(cfg)
+        if (include_logo and effective_preview != "source")
+        else None
+    )
+
     cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
     if source_mode == "local_file":
         if not local_video_path or not Path(local_video_path).is_file():
@@ -208,9 +233,42 @@ def capture_preview_jpeg(cfg: dict, preview_target: str = "auto") -> bytes:
     else:
         cmd.extend(["-rtsp_transport", "tcp", "-timeout", "10000000", "-i", rtsp_url])
 
-    vf_filters = build_vf_filters(cfg, preview_target=effective_preview)
-    if vf_filters:
-        cmd.extend(["-vf", ",".join(vf_filters)])
+    if logo_path:
+        cmd.extend(["-i", logo_path])
+        vf_filters = build_vf_filters(cfg, preview_target=effective_preview, include_pix_fmt=False)
+        if effective_preview == "instagram":
+            target_w, _ = parse_dimensions(cfg.get("instagram_scale", "720x1280"), default=(720, 1280))
+        else:
+            out_scale = cfg.get("output_scale", "original")
+            target_w = (
+                parse_dimensions(out_scale, default=(1280, 720))[0]
+                if (out_scale and out_scale != "original" and "x" in out_scale)
+                else 0
+            )
+        graph_parts: list[str] = []
+        if vf_filters:
+            graph_parts.append(f"[0:v]{','.join(vf_filters)}[prev_bg]")
+            bg_label = "[prev_bg]"
+        else:
+            bg_label = "[0:v]"
+        graph_parts.extend(
+            build_logo_overlay_steps(
+                bg_label,
+                "[1:v]",
+                "[prev_out]",
+                target_width=target_w,
+                pix_fmt="yuvj420p",
+                logo_x_pct=float(cfg.get("logo_x_pct", 5.0)),
+                logo_y_pct=float(cfg.get("logo_y_pct", 5.0)),
+                logo_scale_pct=float(cfg.get("logo_scale_pct", 18.0)),
+                suffix="prev",
+            )
+        )
+        cmd.extend(["-filter_complex", ";".join(graph_parts), "-map", "[prev_out]"])
+    else:
+        vf_filters = build_vf_filters(cfg, preview_target=effective_preview)
+        if vf_filters:
+            cmd.extend(["-vf", ",".join(vf_filters)])
 
     cmd.extend(["-frames:v", "1", "-f", "image2", "-vcodec", "mjpeg", "pipe:1"])
     try:
@@ -274,7 +332,8 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
     else:
         input_args = build_rtsp_input_args(rtsp_url, ffmpeg_bin=ffmpeg_bin, hwaccel=hwaccel)
 
-    yt_encoder = "copy" if video_mode == "copy" and not pre_filters else hw_encoder
+    logo_path = resolve_logo_path(cfg)
+    yt_encoder = "copy" if (video_mode == "copy" and not pre_filters and not logo_path) else hw_encoder
 
     return build_stream_command(
         ffmpeg_bin=ffmpeg_bin,
@@ -299,6 +358,10 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
         ig_preset=encode_preset,
         ig_rotate=ig_rotate,
         replay_buffer_dir=str(REPLAY_BUFFER_DIR) if bool(cfg.get("replay_enabled", True)) else None,
+        logo_path=logo_path,
+        logo_x_pct=float(cfg.get("logo_x_pct", 5.0)),
+        logo_y_pct=float(cfg.get("logo_y_pct", 5.0)),
+        logo_scale_pct=float(cfg.get("logo_scale_pct", 18.0)),
         duration=None,
         dry_run=bool(cfg.get("dry_run", False)),
         loglevel="warning",

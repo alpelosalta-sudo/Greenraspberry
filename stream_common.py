@@ -170,23 +170,27 @@ def build_instagram_letterbox_filters(
     height: int = 1280,
     pix_fmt: str = "yuv420p",
     rotate: int | str | None = 0,
+    include_pix_fmt: bool = True,
 ) -> list[str]:
     """Build 9:16 vertical filters with optional rotation, timestamps, color range, and black bars."""
-    return [
+    filters = [
         *build_rotation_filters(rotate),
         f"scale={width}:{height}:force_original_aspect_ratio=decrease",
         f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black",
         "setsar=1",
         "setpts=PTS-STARTPTS",
         "scale=in_range=full:out_range=tv",
-        f"format={pix_fmt}",
     ]
+    if include_pix_fmt and pix_fmt:
+        filters.append(f"format={pix_fmt}")
+    return filters
 
 
 def build_youtube_scale_filters(
     width: int,
     height: int,
     pix_fmt: str = "yuv420p",
+    include_pix_fmt: bool = True,
 ) -> list[str]:
     """Build YouTube scaling/padding filters with normalized timestamps and color range."""
     filters: list[str] = []
@@ -201,9 +205,53 @@ def build_youtube_scale_filters(
     filters.extend([
         "setpts=PTS-STARTPTS",
         "scale=in_range=full:out_range=tv",
-        f"format={pix_fmt}",
     ])
+    if include_pix_fmt and pix_fmt:
+        filters.append(f"format={pix_fmt}")
     return filters
+
+
+def build_logo_overlay_steps(
+    bg_label: str,
+    logo_label: str,
+    out_label: str,
+    *,
+    target_width: int = 0,
+    pix_fmt: str = "yuv420p",
+    logo_x_pct: float = 5.0,
+    logo_y_pct: float = 5.0,
+    logo_scale_pct: float = 18.0,
+    suffix: str = "lg",
+) -> list[str]:
+    """Build filtergraph steps to scale and overlay a PNG logo onto a video stream."""
+    x_frac = max(0.0, min(99.0, float(logo_x_pct))) / 100.0
+    y_frac = max(0.0, min(99.0, float(logo_y_pct))) / 100.0
+    w_frac = max(2.0, min(80.0, float(logo_scale_pct))) / 100.0
+
+    scaled_label = f"[{suffix}_scaled]"
+    steps: list[str] = []
+    if target_width > 0:
+        logo_px = max(16, int(round(target_width * w_frac)))
+        logo_px = logo_px - (logo_px % 2)
+        steps.append(f"{logo_label}scale={logo_px}:-1:flags=lanczos,format=rgba{scaled_label}")
+        bg_for_overlay = bg_label
+    else:
+        bg_ref = f"[{suffix}_bgref]"
+        bg_main = f"[{suffix}_bgmain]"
+        steps.append(f"{bg_label}split=2{bg_ref}{bg_main}")
+        steps.append(
+            f"{logo_label}{bg_ref}scale=w=rw*{w_frac:.4f}:h=-1:flags=lanczos,format=rgba{scaled_label}"
+        )
+        bg_for_overlay = bg_main
+
+    overlay_expr = (
+        f"overlay=x=min(W-w\\,max(0\\,W*{x_frac:.4f})):"
+        f"y=min(H-h\\,max(0\\,H*{y_frac:.4f})):format=auto"
+    )
+    if pix_fmt:
+        overlay_expr += f",format={pix_fmt}"
+    steps.append(f"{bg_for_overlay}{scaled_label}{overlay_expr}{out_label}")
+    return steps
 
 
 def _calc_bufsize(bitrate: str) -> str:
@@ -364,6 +412,10 @@ def build_stream_command(
     replay_buffer_dir: str | None = None,
     replay_segment_time: int = 4,
     replay_segment_wrap: int = 20,
+    logo_path: str | None = None,
+    logo_x_pct: float = 5.0,
+    logo_y_pct: float = 5.0,
+    logo_scale_pct: float = 18.0,
     duration: int | None = None,
     dry_run: bool = False,
     loglevel: str = "warning",
@@ -372,33 +424,73 @@ def build_stream_command(
     """Build an FFmpeg command targeting YouTube, Instagram, or both simultaneously."""
     target = normalize_target(target)
     base_filters = list(pre_filters or [])
+    has_logo = bool(logo_path)
 
     cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", loglevel]
     if extra_global_args:
         cmd.extend(extra_global_args)
     cmd.extend(input_args)
 
+    next_input_idx = 1
     if audio_mode == "silence":
         cmd.extend(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"])
+        next_input_idx += 1
+
+    logo_input_idx: int | None = None
+    if has_logo and logo_path:
+        cmd.extend(["-i", logo_path])
+        logo_input_idx = next_input_idx
 
     use_yt = target in ("youtube", "both")
     use_ig = target in ("instagram", "both")
-    yt_is_copy = yt_encoder == "copy" and not base_filters
+    yt_is_copy = yt_encoder == "copy" and not base_filters and not has_logo
+    effective_yt_encoder = "libx264" if (yt_encoder == "copy" and not yt_is_copy) else yt_encoder
 
     # Instagram always requires re-encoding to 9:16 H.264 yuv420p/nv12
     effective_ig_encoder = "h264_qsv" if ig_encoder == "h264_qsv" else "libx264"
     ig_pix_fmt = "nv12" if effective_ig_encoder == "h264_qsv" else "yuv420p"
-    ig_chain = build_instagram_letterbox_filters(ig_width, ig_height, ig_pix_fmt, rotate=ig_rotate)
+    ig_chain = build_instagram_letterbox_filters(
+        ig_width, ig_height, ig_pix_fmt, rotate=ig_rotate, include_pix_fmt=not has_logo
+    )
     ig_filters = base_filters + ig_chain
 
-    yt_pix_fmt = "nv12" if yt_encoder == "h264_qsv" else "yuv420p"
-    yt_scale_filters = build_youtube_scale_filters(yt_width, yt_height, yt_pix_fmt)
+    yt_pix_fmt = "nv12" if effective_yt_encoder == "h264_qsv" else "yuv420p"
+    yt_scale_filters = build_youtube_scale_filters(
+        yt_width, yt_height, yt_pix_fmt, include_pix_fmt=not has_logo
+    )
 
     if use_yt and use_ig:
         if yt_is_copy:
             # Copy raw video to YouTube while transcoding 9:16 vertical for Instagram
             cmd.extend(["-filter_complex", f"[0:v]{','.join(ig_chain)}[v_ig]"])
             yt_video_map = "0:v:0"
+        elif logo_input_idx is not None:
+            graph_parts: list[str] = []
+            if base_filters:
+                graph_parts.append(f"[0:v]{','.join(base_filters)},split=2[v_yt_in][v_ig_in]")
+            else:
+                graph_parts.append("[0:v]split=2[v_yt_in][v_ig_in]")
+            graph_parts.append(f"[v_yt_in]{','.join(yt_scale_filters)}[v_yt_bg]")
+            graph_parts.append(f"[v_ig_in]{','.join(ig_chain)}[v_ig_bg]")
+            graph_parts.append(f"[{logo_input_idx}:v]split=2[lg_yt_in][lg_ig_in]")
+            graph_parts.extend(
+                build_logo_overlay_steps(
+                    "[v_yt_bg]", "[lg_yt_in]", "[v_yt]",
+                    target_width=yt_width, pix_fmt=yt_pix_fmt,
+                    logo_x_pct=logo_x_pct, logo_y_pct=logo_y_pct, logo_scale_pct=logo_scale_pct,
+                    suffix="lg_yt",
+                )
+            )
+            graph_parts.extend(
+                build_logo_overlay_steps(
+                    "[v_ig_bg]", "[lg_ig_in]", "[v_ig]",
+                    target_width=ig_width, pix_fmt=ig_pix_fmt,
+                    logo_x_pct=logo_x_pct, logo_y_pct=logo_y_pct, logo_scale_pct=logo_scale_pct,
+                    suffix="lg_ig",
+                )
+            )
+            cmd.extend(["-filter_complex", ";".join(graph_parts)])
+            yt_video_map = "[v_yt]"
         else:
             yt_post = yt_scale_filters
             ig_post = ig_chain
@@ -427,7 +519,7 @@ def build_stream_command(
                     COPY_SETTS_BSF,
                 ])
         else:
-            cmd.extend(build_video_encode_args(yt_encoder, yt_bitrate, yt_fps, preset=yt_preset))
+            cmd.extend(build_video_encode_args(effective_yt_encoder, yt_bitrate, yt_fps, preset=yt_preset))
         cmd.extend(build_audio_output_args(audio_mode, channels=1 if yt_copy_bsf else 2, reset_pts=not yt_is_copy))
         cmd.extend(["-avoid_negative_ts", "make_zero"])
         cmd.extend(_build_output_sink(yt_rtmp_target, dry_run, duration))
@@ -449,18 +541,30 @@ def build_stream_command(
         return cmd
 
     if use_yt:
-        cmd.extend(["-map", "0:v:0"])
         if yt_is_copy:
-            cmd.extend(["-c:v", "copy"])
+            cmd.extend(["-map", "0:v:0", "-c:v", "copy"])
             if yt_copy_bsf:
                 cmd.extend([
                     "-bsf:v",
                     COPY_SETTS_BSF,
                 ])
+        elif logo_input_idx is not None:
+            yt_all_filters = base_filters + yt_scale_filters
+            graph_parts = [f"[0:v]{','.join(yt_all_filters)}[v_yt_bg]"]
+            graph_parts.extend(
+                build_logo_overlay_steps(
+                    "[v_yt_bg]", f"[{logo_input_idx}:v]", "[v_yt]",
+                    target_width=yt_width, pix_fmt=yt_pix_fmt,
+                    logo_x_pct=logo_x_pct, logo_y_pct=logo_y_pct, logo_scale_pct=logo_scale_pct,
+                    suffix="lg_yt",
+                )
+            )
+            cmd.extend(["-filter_complex", ";".join(graph_parts), "-map", "[v_yt]"])
+            cmd.extend(build_video_encode_args(effective_yt_encoder, yt_bitrate, yt_fps, preset=yt_preset))
         else:
             yt_all_filters = base_filters + yt_scale_filters
-            cmd.extend(["-vf", ",".join(yt_all_filters)])
-            cmd.extend(build_video_encode_args(yt_encoder, yt_bitrate, yt_fps, preset=yt_preset))
+            cmd.extend(["-map", "0:v:0", "-vf", ",".join(yt_all_filters)])
+            cmd.extend(build_video_encode_args(effective_yt_encoder, yt_bitrate, yt_fps, preset=yt_preset))
         cmd.extend(build_audio_output_args(audio_mode, channels=1 if yt_copy_bsf else 2, reset_pts=not yt_is_copy))
         cmd.extend(["-avoid_negative_ts", "make_zero"])
         cmd.extend(_build_output_sink(yt_rtmp_target, dry_run, duration))
@@ -475,7 +579,19 @@ def build_stream_command(
         return cmd
 
     # Single target: Instagram Live
-    cmd.extend(["-map", "0:v:0", "-vf", ",".join(ig_filters)])
+    if logo_input_idx is not None:
+        graph_parts = [f"[0:v]{','.join(ig_filters)}[v_ig_bg]"]
+        graph_parts.extend(
+            build_logo_overlay_steps(
+                "[v_ig_bg]", f"[{logo_input_idx}:v]", "[v_ig]",
+                target_width=ig_width, pix_fmt=ig_pix_fmt,
+                logo_x_pct=logo_x_pct, logo_y_pct=logo_y_pct, logo_scale_pct=logo_scale_pct,
+                suffix="lg_ig",
+            )
+        )
+        cmd.extend(["-filter_complex", ";".join(graph_parts), "-map", "[v_ig]"])
+    else:
+        cmd.extend(["-map", "0:v:0", "-vf", ",".join(ig_filters)])
     cmd.extend(build_video_encode_args(effective_ig_encoder, ig_bitrate, ig_fps, preset=ig_preset))
     cmd.extend(build_audio_output_args(audio_mode, channels=2, reset_pts=True))
     cmd.extend(["-avoid_negative_ts", "make_zero"])
