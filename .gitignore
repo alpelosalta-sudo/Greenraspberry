@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 streamer.log
 ejemplo.mp4
+replay_buffer/
+clips/

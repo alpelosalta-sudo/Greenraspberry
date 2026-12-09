@@ -2,9 +2,129 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+from pathlib import Path
+import subprocess
+import sys
+
 DEFAULT_YOUTUBE_RTMP_URL = "rtmp://a.rtmp.youtube.com/live2"
 DEFAULT_INSTAGRAM_RTMPS_URL = "rtmps://live-upload.instagram.com:443/rtmp"
 VALID_TARGETS = ("youtube", "instagram", "both")
+VALID_ROTATIONS = (0, 90, 180, 270)
+COPY_SETTS_BSF = (
+    r"setts=pts=if(eq(PTS\,NOPTS)\,if(eq(DTS\,NOPTS)\,0\,DTS)\,PTS):"
+    r"dts=if(eq(DTS\,NOPTS)\,if(eq(PTS\,NOPTS)\,0\,PTS)\,DTS)"
+)
+
+
+@lru_cache(maxsize=8)
+def supports_input_thread_queue_size(ffmpeg_bin: str = "ffmpeg") -> bool:
+    """Return True if ffmpeg accepts -thread_queue_size as an input option (removed in FFmpeg 9+)."""
+    try:
+        result = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-thread_queue_size",
+                "1024",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=8000:cl=mono",
+                "-t",
+                "0.01",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        return True
+    if "cannot be applied to input" in (result.stderr or ""):
+        return False
+    return result.returncode == 0
+
+
+def build_rtsp_input_args(
+    rtsp_url: str,
+    ffmpeg_bin: str | None = None,
+    hwaccel: str | None = None,
+) -> list[str]:
+    """Build RTSP input flags, omitting -thread_queue_size on FFmpeg builds where it is muxer-only."""
+    args: list[str] = []
+    if hwaccel:
+        args.extend(["-hwaccel", hwaccel])
+    args.extend([
+        "-rtsp_transport",
+        "tcp",
+        "-timeout",
+        "10000000",
+        "-buffer_size",
+        "4194304",
+    ])
+    if supports_input_thread_queue_size(ffmpeg_bin or "ffmpeg"):
+        args.extend(["-thread_queue_size", "1024"])
+    args.extend(["-fflags", "+genpts", "-i", rtsp_url])
+    return args
+
+
+@lru_cache(maxsize=8)
+def supports_h264_qsv(ffmpeg_bin: str = "ffmpeg") -> bool:
+    """Return True if ffmpeg can encode H.264 using Intel QuickSync (h264_qsv)."""
+    try:
+        result = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=128x128:rate=25",
+                "-t",
+                "0.1",
+                "-vf",
+                "format=nv12",
+                "-c:v",
+                "h264_qsv",
+                "-preset",
+                "veryfast",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return result.returncode == 0
+    except Exception:
+        return False
+
+
+@lru_cache(maxsize=8)
+def supports_hwaccel_d3d11va(ffmpeg_bin: str = "ffmpeg") -> bool:
+    """Return True on Windows if ffmpeg lists d3d11va hardware decoding support."""
+    if sys.platform != "win32":
+        return False
+    try:
+        result = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-hwaccels"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode != 0:
+            return False
+        return "d3d11va" in {line.strip() for line in (result.stdout or "").splitlines()}
+    except Exception:
+        return False
 
 
 def normalize_target(target: str | None) -> str:
@@ -13,6 +133,26 @@ def normalize_target(target: str | None) -> str:
     if value not in VALID_TARGETS:
         raise ValueError(f"Destino inválido '{target}'. Usá: {', '.join(VALID_TARGETS)}.")
     return value
+
+
+def normalize_rotation(rotate: int | str | None) -> int:
+    """Normalize clockwise rotation degrees (supports -90 as 270)."""
+    deg = int(rotate or 0) % 360
+    if deg not in VALID_ROTATIONS:
+        raise ValueError(f"Rotación inválida '{rotate}'. Valores válidos: 0, 90, 180, 270 (o -90).")
+    return deg
+
+
+def build_rotation_filters(rotate: int | str | None = 0) -> list[str]:
+    """Return FFmpeg video filters for 90/180/270-degree rotation."""
+    deg = normalize_rotation(rotate)
+    if deg == 90:
+        return ["transpose=1"]
+    if deg == 180:
+        return ["hflip", "vflip"]
+    if deg == 270:
+        return ["transpose=2"]
+    return []
 
 
 def parse_dimensions(size_str: str | None, default: tuple[int, int] = (720, 1280)) -> tuple[int, int]:
@@ -29,12 +169,16 @@ def build_instagram_letterbox_filters(
     width: int = 720,
     height: int = 1280,
     pix_fmt: str = "yuv420p",
+    rotate: int | str | None = 0,
 ) -> list[str]:
-    """Build 9:16 vertical letterbox filters preserving the full source video with black bars."""
+    """Build 9:16 vertical filters with optional rotation, timestamps, color range, and black bars."""
     return [
+        *build_rotation_filters(rotate),
         f"scale={width}:{height}:force_original_aspect_ratio=decrease",
         f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black",
         "setsar=1",
+        "setpts=PTS-STARTPTS",
+        "scale=in_range=full:out_range=tv",
         f"format={pix_fmt}",
     ]
 
@@ -44,7 +188,7 @@ def build_youtube_scale_filters(
     height: int,
     pix_fmt: str = "yuv420p",
 ) -> list[str]:
-    """Build YouTube scaling/padding filters for any source aspect ratio."""
+    """Build YouTube scaling/padding filters with normalized timestamps and color range."""
     filters: list[str] = []
     if width > 0 and height > 0:
         filters.extend([
@@ -54,7 +198,11 @@ def build_youtube_scale_filters(
         ])
     elif width > 0:
         filters.append(f"scale={width}:-2:flags=fast_bilinear")
-    filters.append(f"format={pix_fmt}")
+    filters.extend([
+        "setpts=PTS-STARTPTS",
+        "scale=in_range=full:out_range=tv",
+        f"format={pix_fmt}",
+    ])
     return filters
 
 
@@ -75,7 +223,7 @@ def build_video_encode_args(
     """Build H.264 video encoding flags for RTMP/RTMPS streaming."""
     gop = max(2, fps * 2)
     if encoder == "h264_qsv":
-        args = ["-c:v", "h264_qsv", "-preset", "veryfast"]
+        args = ["-c:v", "h264_qsv", "-preset", "veryfast", "-profile:v", "main"]
     else:
         args = [
             "-c:v",
@@ -111,12 +259,15 @@ def build_audio_output_args(
     audio_mode: str,
     channels: int = 2,
     audio_bitrate: str = "128k",
+    reset_pts: bool = False,
 ) -> list[str]:
     """Build AAC audio mapping and encoding flags for a single output."""
     if audio_mode == "silence":
         args = ["-map", "1:a:0"]
     else:
         args = ["-map", "0:a:0?"]
+        if reset_pts:
+            args.extend(["-af", "asetpts=PTS-STARTPTS"])
 
     args.extend([
         "-c:a",
@@ -140,8 +291,51 @@ def _build_output_sink(rtmp_target: str | None, dry_run: bool, duration: int | N
     if dry_run or not rtmp_target:
         args.extend(["-f", "null", "-"])
     else:
-        args.extend(["-f", "flv", rtmp_target])
+        args.extend(["-flvflags", "no_duration_filesize", "-f", "flv", rtmp_target])
     return args
+
+
+def _append_replay_segment_output(
+    cmd: list[str],
+    *,
+    replay_buffer_dir: str | None,
+    audio_mode: str,
+    duration: int | None,
+    segment_time: int,
+    segment_wrap: int,
+) -> None:
+    """Append a zero-CPU video-copy circular MPEG-TS segmenter output if enabled."""
+    if not replay_buffer_dir:
+        return
+    buf_path = Path(replay_buffer_dir)
+    buf_path.mkdir(parents=True, exist_ok=True)
+    pattern = str(buf_path / "seg_%03d.ts")
+
+    cmd.extend([
+        "-map",
+        "0:v:0",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        COPY_SETTS_BSF,
+    ])
+    cmd.extend(build_audio_output_args(audio_mode, channels=2))
+    cmd.extend(["-avoid_negative_ts", "make_zero"])
+    if duration is not None:
+        cmd.extend(["-t", str(duration)])
+    cmd.extend([
+        "-f",
+        "segment",
+        "-segment_time",
+        str(max(1, segment_time)),
+        "-segment_wrap",
+        str(max(4, segment_wrap)),
+        "-reset_timestamps",
+        "1",
+        "-segment_format",
+        "mpegts",
+        pattern,
+    ])
 
 
 def build_stream_command(
@@ -166,6 +360,10 @@ def build_stream_command(
     ig_bitrate: str = "2500k",
     ig_fps: int = 30,
     ig_preset: str = "veryfast",
+    ig_rotate: int | str | None = 0,
+    replay_buffer_dir: str | None = None,
+    replay_segment_time: int = 4,
+    replay_segment_wrap: int = 20,
     duration: int | None = None,
     dry_run: bool = False,
     loglevel: str = "warning",
@@ -190,7 +388,8 @@ def build_stream_command(
     # Instagram always requires re-encoding to 9:16 H.264 yuv420p/nv12
     effective_ig_encoder = "h264_qsv" if ig_encoder == "h264_qsv" else "libx264"
     ig_pix_fmt = "nv12" if effective_ig_encoder == "h264_qsv" else "yuv420p"
-    ig_filters = base_filters + build_instagram_letterbox_filters(ig_width, ig_height, ig_pix_fmt)
+    ig_chain = build_instagram_letterbox_filters(ig_width, ig_height, ig_pix_fmt, rotate=ig_rotate)
+    ig_filters = base_filters + ig_chain
 
     yt_pix_fmt = "nv12" if yt_encoder == "h264_qsv" else "yuv420p"
     yt_scale_filters = build_youtube_scale_filters(yt_width, yt_height, yt_pix_fmt)
@@ -198,12 +397,11 @@ def build_stream_command(
     if use_yt and use_ig:
         if yt_is_copy:
             # Copy raw video to YouTube while transcoding 9:16 vertical for Instagram
-            ig_chain = build_instagram_letterbox_filters(ig_width, ig_height, ig_pix_fmt)
             cmd.extend(["-filter_complex", f"[0:v]{','.join(ig_chain)}[v_ig]"])
             yt_video_map = "0:v:0"
         else:
             yt_post = yt_scale_filters
-            ig_post = build_instagram_letterbox_filters(ig_width, ig_height, ig_pix_fmt)
+            ig_post = ig_chain
             if base_filters:
                 graph = (
                     f"[0:v]{','.join(base_filters)},split=2[v_yt_in][v_ig_in];"
@@ -226,20 +424,28 @@ def build_stream_command(
             if yt_copy_bsf:
                 cmd.extend([
                     "-bsf:v",
-                    r"setts=pts=if(eq(PTS\,NOPTS)\,0\,PTS):dts=if(eq(DTS\,NOPTS)\,0\,DTS)",
+                    COPY_SETTS_BSF,
                 ])
         else:
             cmd.extend(build_video_encode_args(yt_encoder, yt_bitrate, yt_fps, preset=yt_preset))
-        cmd.extend(build_audio_output_args(audio_mode, channels=1 if yt_copy_bsf else 2))
+        cmd.extend(build_audio_output_args(audio_mode, channels=1 if yt_copy_bsf else 2, reset_pts=not yt_is_copy))
         cmd.extend(["-avoid_negative_ts", "make_zero"])
         cmd.extend(_build_output_sink(yt_rtmp_target, dry_run, duration))
 
         # Output 2: Instagram Live (9:16 vertical with black bars)
         cmd.extend(["-map", "[v_ig]"])
         cmd.extend(build_video_encode_args(effective_ig_encoder, ig_bitrate, ig_fps, preset=ig_preset))
-        cmd.extend(build_audio_output_args(audio_mode, channels=2))
+        cmd.extend(build_audio_output_args(audio_mode, channels=2, reset_pts=True))
         cmd.extend(["-avoid_negative_ts", "make_zero"])
         cmd.extend(_build_output_sink(ig_rtmp_target, dry_run, duration))
+        _append_replay_segment_output(
+            cmd,
+            replay_buffer_dir=replay_buffer_dir,
+            audio_mode=audio_mode,
+            duration=duration,
+            segment_time=replay_segment_time,
+            segment_wrap=replay_segment_wrap,
+        )
         return cmd
 
     if use_yt:
@@ -249,23 +455,39 @@ def build_stream_command(
             if yt_copy_bsf:
                 cmd.extend([
                     "-bsf:v",
-                    r"setts=pts=if(eq(PTS\,NOPTS)\,0\,PTS):dts=if(eq(DTS\,NOPTS)\,0\,DTS)",
+                    COPY_SETTS_BSF,
                 ])
         else:
             yt_all_filters = base_filters + yt_scale_filters
             cmd.extend(["-vf", ",".join(yt_all_filters)])
             cmd.extend(build_video_encode_args(yt_encoder, yt_bitrate, yt_fps, preset=yt_preset))
-        cmd.extend(build_audio_output_args(audio_mode, channels=1 if yt_copy_bsf else 2))
+        cmd.extend(build_audio_output_args(audio_mode, channels=1 if yt_copy_bsf else 2, reset_pts=not yt_is_copy))
         cmd.extend(["-avoid_negative_ts", "make_zero"])
         cmd.extend(_build_output_sink(yt_rtmp_target, dry_run, duration))
+        _append_replay_segment_output(
+            cmd,
+            replay_buffer_dir=replay_buffer_dir,
+            audio_mode=audio_mode,
+            duration=duration,
+            segment_time=replay_segment_time,
+            segment_wrap=replay_segment_wrap,
+        )
         return cmd
 
     # Single target: Instagram Live
     cmd.extend(["-map", "0:v:0", "-vf", ",".join(ig_filters)])
     cmd.extend(build_video_encode_args(effective_ig_encoder, ig_bitrate, ig_fps, preset=ig_preset))
-    cmd.extend(build_audio_output_args(audio_mode, channels=2))
+    cmd.extend(build_audio_output_args(audio_mode, channels=2, reset_pts=True))
     cmd.extend(["-avoid_negative_ts", "make_zero"])
     cmd.extend(_build_output_sink(ig_rtmp_target, dry_run, duration))
+    _append_replay_segment_output(
+        cmd,
+        replay_buffer_dir=replay_buffer_dir,
+        audio_mode=audio_mode,
+        duration=duration,
+        segment_time=replay_segment_time,
+        segment_wrap=replay_segment_wrap,
+    )
     return cmd
 
 

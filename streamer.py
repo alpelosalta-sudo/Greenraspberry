@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import json
 import logging
+import shutil
 import subprocess
 import sys
 import threading
@@ -8,21 +11,28 @@ from collections import deque
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from replay_manager import ReplayManager, clear_replay_buffer
 from stream_common import (
     DEFAULT_INSTAGRAM_RTMPS_URL,
     DEFAULT_YOUTUBE_RTMP_URL,
     build_instagram_letterbox_filters,
+    build_rtsp_input_args,
     build_stream_command,
     build_youtube_scale_filters,
     mask_secrets,
+    normalize_rotation,
     normalize_target,
     parse_dimensions,
+    supports_h264_qsv,
+    supports_hwaccel_d3d11va,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 EXAMPLE_CONFIG_PATH = BASE_DIR / "config.example.json"
 LOG_PATH = BASE_DIR / "streamer.log"
+REPLAY_BUFFER_DIR = BASE_DIR / "replay_buffer"
+CLIPS_DIR = BASE_DIR / "clips"
 
 CONFIG_DEFAULTS = {
     "source_mode": "rtsp",
@@ -36,7 +46,10 @@ CONFIG_DEFAULTS = {
     "instagram_scale": "720x1280",
     "instagram_bitrate": "2500k",
     "instagram_fps": 30,
+    "instagram_rotate": 0,
     "video_mode": "copy",
+    "video_encoder": "auto",
+    "encode_preset": "superfast",
     "audio_mode": "silence",
     "dry_run": False,
     "vf_enabled": False,
@@ -49,7 +62,25 @@ CONFIG_DEFAULTS = {
     "reconnect_delay_seconds": 5,
     "ffmpeg_path": "ffmpeg",
     "web_port": 5000,
+    "replay_enabled": True,
+    "replay_press_window_seconds": 1.5,
+    "gdrive_enabled": True,
+    "rclone_path": "rclone",
+    "gdrive_remote": "gdrive",
+    "gdrive_folder": "Vivoyoutube/Jugadas",
+    "gpio_button_enabled": False,
+    "gpio_button_pin": 17,
 }
+
+
+def resolve_ffmpeg_bin(ffmpeg_path: str | None) -> str:
+    """Use configured ffmpeg path if valid on this OS, otherwise fall back to PATH."""
+    candidate = (ffmpeg_path or "ffmpeg").strip() or "ffmpeg"
+    if candidate == "ffmpeg" or Path(candidate).is_file():
+        return candidate
+    if shutil.which("ffmpeg"):
+        return "ffmpeg"
+    return candidate
 
 
 def setup_logger() -> tuple[logging.Logger, deque]:
@@ -125,11 +156,19 @@ def build_pre_filters(cfg: dict) -> list[str]:
 
 
 def build_vf_filters(cfg: dict, preview_target: str = "youtube") -> list[str]:
-    """Build full video filter list for previewing YouTube or Instagram output."""
+    """Build full video filter list for previewing source, YouTube, or Instagram output."""
+    if preview_target == "source":
+        if bool(cfg.get("vf_enabled", False)):
+            k1 = float(cfg.get("lens_k1", 0.0))
+            if abs(k1) > 0.001:
+                return [f"lenscorrection=cx=0.5:cy=0.5:k1={k1}:k2=0"]
+        return []
+
     pre = build_pre_filters(cfg)
     if preview_target == "instagram":
         ig_w, ig_h = parse_dimensions(cfg.get("instagram_scale", "720x1280"), default=(720, 1280))
-        return pre + build_instagram_letterbox_filters(ig_w, ig_h)
+        ig_rotate = normalize_rotation(cfg.get("instagram_rotate", 0))
+        return pre + build_instagram_letterbox_filters(ig_w, ig_h, rotate=ig_rotate)
 
     if not pre:
         out_scale = cfg.get("output_scale", "original")
@@ -149,15 +188,17 @@ def build_vf_filters(cfg: dict, preview_target: str = "youtube") -> list[str]:
 
 def capture_preview_jpeg(cfg: dict, preview_target: str = "auto") -> bytes:
     """Captura un frame aplicando los filtros actuales y devuelve bytes JPEG."""
-    ffmpeg_bin = cfg.get("ffmpeg_path", "ffmpeg")
+    ffmpeg_bin = resolve_ffmpeg_bin(cfg.get("ffmpeg_path", "ffmpeg"))
     source_mode = cfg.get("source_mode", "rtsp")
     rtsp_url = cfg.get("rtsp_url", "").strip()
     local_video_path = cfg.get("local_video_path", "").strip()
 
     if preview_target == "auto":
         effective_preview = "instagram" if cfg.get("stream_target") == "instagram" else "youtube"
+    elif preview_target in ("source", "instagram", "youtube"):
+        effective_preview = preview_target
     else:
-        effective_preview = "instagram" if preview_target == "instagram" else "youtube"
+        effective_preview = "youtube"
 
     cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
     if source_mode == "local_file":
@@ -165,7 +206,7 @@ def capture_preview_jpeg(cfg: dict, preview_target: str = "auto") -> bytes:
             raise FileNotFoundError(f"No se encontró el video local: {local_video_path}")
         cmd.extend(["-ss", "00:00:01", "-i", local_video_path])
     else:
-        cmd.extend(["-rtsp_transport", "tcp", "-i", rtsp_url])
+        cmd.extend(["-rtsp_transport", "tcp", "-timeout", "10000000", "-i", rtsp_url])
 
     vf_filters = build_vf_filters(cfg, preview_target=effective_preview)
     if vf_filters:
@@ -185,7 +226,7 @@ def capture_preview_jpeg(cfg: dict, preview_target: str = "auto") -> bytes:
 
 
 def build_ffmpeg_command(cfg: dict) -> list[str]:
-    ffmpeg_bin = cfg.get("ffmpeg_path", "ffmpeg")
+    ffmpeg_bin = resolve_ffmpeg_bin(cfg.get("ffmpeg_path", "ffmpeg"))
     source_mode = cfg.get("source_mode", "rtsp")
     rtsp_url = cfg.get("rtsp_url", "").strip()
     local_video_path = cfg.get("local_video_path", "").strip()
@@ -213,15 +254,27 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
     ig_w, ig_h = parse_dimensions(cfg.get("instagram_scale", "720x1280"), default=(720, 1280))
     ig_bitrate = str(cfg.get("instagram_bitrate", "2500k")).strip() or "2500k"
     ig_fps = int(cfg.get("instagram_fps", 30))
+    ig_rotate = normalize_rotation(cfg.get("instagram_rotate", 0))
+
+    raw_encoder = str(cfg.get("video_encoder", "auto")).strip().lower() or "auto"
+    if raw_encoder == "auto":
+        hw_encoder = "h264_qsv" if supports_h264_qsv(ffmpeg_bin) else "libx264"
+    elif raw_encoder in ("h264_qsv", "libx264"):
+        hw_encoder = raw_encoder
+    else:
+        hw_encoder = "libx264"
+
+    hwaccel = "d3d11va" if (hw_encoder == "h264_qsv" and supports_hwaccel_d3d11va(ffmpeg_bin)) else None
+    encode_preset = "veryfast" if hw_encoder == "h264_qsv" else (str(cfg.get("encode_preset", "superfast")).strip() or "superfast")
 
     if source_mode == "local_file":
         if not local_video_path or not Path(local_video_path).is_file():
             raise FileNotFoundError(f"No se encontró el video local: {local_video_path}")
         input_args = ["-stream_loop", "-1", "-re", "-i", local_video_path]
     else:
-        input_args = ["-rtsp_transport", "tcp", "-i", rtsp_url]
+        input_args = build_rtsp_input_args(rtsp_url, ffmpeg_bin=ffmpeg_bin, hwaccel=hwaccel)
 
-    yt_encoder = "copy" if video_mode == "copy" and not pre_filters else "libx264"
+    yt_encoder = "copy" if video_mode == "copy" and not pre_filters else hw_encoder
 
     return build_stream_command(
         ffmpeg_bin=ffmpeg_bin,
@@ -235,15 +288,17 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
         yt_height=yt_h,
         yt_bitrate="2500k",
         yt_fps=25,
-        yt_preset="veryfast",
-        yt_copy_bsf=False,
+        yt_preset=encode_preset,
+        yt_copy_bsf=True,
         ig_rtmp_target=ig_target,
-        ig_encoder="libx264",
+        ig_encoder=hw_encoder,
         ig_width=ig_w,
         ig_height=ig_h,
         ig_bitrate=ig_bitrate,
         ig_fps=ig_fps,
-        ig_preset="veryfast",
+        ig_preset=encode_preset,
+        ig_rotate=ig_rotate,
+        replay_buffer_dir=str(REPLAY_BUFFER_DIR) if bool(cfg.get("replay_enabled", True)) else None,
         duration=None,
         dry_run=bool(cfg.get("dry_run", False)),
         loglevel="warning",
@@ -259,6 +314,12 @@ class StreamManager:
         self._lock = threading.Lock()
         self.status = "stopped"  # stopped | running | reconnecting | error
         self.last_error = ""
+        self.replay = ReplayManager(
+            buffer_dir=REPLAY_BUFFER_DIR,
+            clips_dir=CLIPS_DIR,
+            config_loader=load_config,
+            logger=self.logger,
+        )
 
     def start(self) -> tuple[bool, str]:
         with self._lock:
@@ -278,6 +339,10 @@ class StreamManager:
                     return False, "Configurá tu youtube_stream_key en config.json o en el panel."
                 if target in ("instagram", "both") and (not ig_key or "xxxx" in ig_key):
                     return False, "Configurá tu instagram_stream_key en config.json o en el panel."
+
+            if bool(cfg.get("replay_enabled", True)):
+                clear_replay_buffer(REPLAY_BUFFER_DIR)
+            self.replay.sync_gpio_monitor()
 
             self._stop_event.clear()
             self.last_error = ""

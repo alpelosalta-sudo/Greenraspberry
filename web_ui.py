@@ -25,6 +25,14 @@ HTML_PAGE = """<!DOCTYPE html>
     .btn-stop { background: #dc2626; color: white; }
     .btn-save { background: #2563eb; color: white; }
     .btn-ig { background: #db2777; color: white; }
+    .btn-muted { background: #334155; color: #e2e8f0; }
+    .crop-stage { position: relative; width: 100%; max-width: 700px; background: #020617; border: 1px solid #475569; border-radius: 8px; overflow: hidden; user-select: none; touch-action: none; cursor: crosshair; }
+    .crop-box { position: absolute; border: 2px solid #22c55e; box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.55); box-sizing: border-box; cursor: move; }
+    .crop-handle { position: absolute; width: 12px; height: 12px; background: #22c55e; border: 1px solid #052e16; border-radius: 2px; box-sizing: border-box; }
+    .handle-nw { top: -6px; left: -6px; cursor: nwse-resize; }
+    .handle-ne { top: -6px; right: -6px; cursor: nesw-resize; }
+    .handle-sw { bottom: -6px; left: -6px; cursor: nesw-resize; }
+    .handle-se { bottom: -6px; right: -6px; cursor: nwse-resize; }
     .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.85rem; font-weight: 600; }
     .stopped { background: #475569; }
     .running { background: #16a34a; }
@@ -43,6 +51,18 @@ HTML_PAGE = """<!DOCTYPE html>
         <button class="btn-start" onclick="control('start')">Iniciar Vivo</button>
         <button class="btn-stop" onclick="control('stop')">Detener Vivo</button>
       </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0; font-size:1.1rem;">Guardar Jugada en Google Drive</h2>
+      <div style="font-size:0.85rem; color:#94a3b8; margin-bottom:10px;">
+        Apretá el botón durante el juego: <strong>1 vez = últimos 20s</strong> · <strong>2 veces = 40s</strong> · <strong>3 veces = 60s</strong>.
+      </div>
+      <div class="row" style="margin-top:0; align-items:center;">
+        <button type="button" class="btn-ig" style="font-size:1rem; padding:12px 20px;" onclick="pressReplayButton()">Guardar Jugada (1x / 2x / 3x)</button>
+        <span id="replayStatusText" style="font-size:0.9rem; color:#cbd5e1;">Listo.</span>
+      </div>
+      <div id="replayClipsList" style="margin-top:12px; display:flex; flex-direction:column; gap:8px;"></div>
     </div>
 
     <div class="card">
@@ -93,6 +113,15 @@ HTML_PAGE = """<!DOCTYPE html>
           <select id="instagram_fps">
             <option value="30">30 fps (Recomendado)</option>
             <option value="25">25 fps</option>
+          </select>
+        </div>
+        <div>
+          <label>Girar Video para Instagram</label>
+          <select id="instagram_rotate">
+            <option value="0">0° (Sin girar)</option>
+            <option value="90">90° horario (aprovecha pantalla vertical)</option>
+            <option value="270">90° antihorario (-90°)</option>
+            <option value="180">180° (invertido)</option>
           </select>
         </div>
       </div>
@@ -147,22 +176,72 @@ HTML_PAGE = """<!DOCTYPE html>
           </select>
         </div>
       </div>
-      <div style="margin-top:12px;">
+      <div style="margin-top:14px;">
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; flex-wrap:wrap; gap:8px;">
-          <span style="font-size:0.85rem; color:#94a3b8;">Vista previa real (con filtros aplicados):</span>
+          <span style="font-size:0.85rem; color:#94a3b8;">Dibujá o arrastrá el recuadro sobre la imagen original para reencuadrar:</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn-save" style="padding:6px 12px; font-size:0.8rem;" onclick="loadSourcePreview(false)">Cargar Frame Original</button>
+            <button type="button" class="btn-muted" style="padding:6px 12px; font-size:0.8rem;" onclick="resetCrop()">Resetear 100%</button>
+          </div>
+        </div>
+        <div id="cropStage" class="crop-stage">
+          <img id="sourcePreviewImg" alt="Frame original" draggable="false" style="display:none; width:100%; height:auto; pointer-events:none;" />
+          <div id="sourcePlaceholder" style="min-height:140px; display:flex; align-items:center; justify-content:center; padding:24px 16px; text-align:center; color:#94a3b8; font-size:0.85rem;">Cargando imagen original...</div>
+          <div id="cropBox" class="crop-box" style="display:none;">
+            <div class="crop-handle handle-nw" data-handle="nw"></div>
+            <div class="crop-handle handle-ne" data-handle="ne"></div>
+            <div class="crop-handle handle-sw" data-handle="sw"></div>
+            <div class="crop-handle handle-se" data-handle="se"></div>
+          </div>
+        </div>
+        <div id="cropReadout" style="font-size:0.8rem; color:#86efac; margin-top:6px;"></div>
+        <div id="sourceError" style="color:#fca5a5; font-size:0.8rem; margin-top:4px;"></div>
+      </div>
+
+      <div style="margin-top:14px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; flex-wrap:wrap; gap:8px;">
+          <span style="font-size:0.85rem; color:#94a3b8;">Vista previa final (con recorte, escala y rotación aplicados):</span>
           <div style="display:flex; gap:8px;">
-            <button class="btn-save" style="padding:6px 12px; font-size:0.8rem;" onclick="loadRealPreview('youtube')">Vista Previa YouTube</button>
-            <button class="btn-ig" style="padding:6px 12px; font-size:0.8rem;" onclick="loadRealPreview('instagram')">Vista Previa Instagram (9:16)</button>
+            <button type="button" class="btn-save" style="padding:6px 12px; font-size:0.8rem;" onclick="loadRealPreview('youtube')">Vista Previa YouTube</button>
+            <button type="button" class="btn-ig" style="padding:6px 12px; font-size:0.8rem;" onclick="loadRealPreview('instagram')">Vista Previa Instagram (9:16)</button>
           </div>
         </div>
-        <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-start;">
-          <div style="position:relative; width:240px; height:135px; background:#0f172a; border:1px solid #475569; border-radius:6px; overflow:hidden; flex-shrink:0;">
-            <div id="cropBox" style="position:absolute; border:2px solid #22c55e; background:rgba(34,197,94,0.2); box-sizing:border-box;"></div>
-          </div>
-          <img id="previewImg" alt="Vista previa" style="max-width:420px; max-height:420px; width:auto; border-radius:6px; border:1px solid #475569; display:none;" />
-        </div>
+        <img id="previewImg" alt="Vista previa" style="max-width:420px; max-height:420px; width:auto; border-radius:6px; border:1px solid #475569; display:none;" />
         <div id="previewError" style="color:#fca5a5; font-size:0.8rem; margin-top:4px;"></div>
       </div>
+
+      <hr style="border:0; border-top:1px solid #334155; margin:16px 0;" />
+      <h3 style="margin:0 0 6px; font-size:1rem;">Jugadas y Google Drive (rclone)</h3>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0; margin-top:6px;">
+        <input id="replay_enabled" type="checkbox" style="width:auto;" />
+        Activar buffer circular de jugadas (20s / 40s / 60s)
+      </label>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0; margin-top:6px;">
+        <input id="gdrive_enabled" type="checkbox" style="width:auto;" />
+        Subir automáticamente a Google Drive (vía rclone)
+      </label>
+      <div class="grid2" style="margin-top:6px;">
+        <div>
+          <label>Remote rclone (ej. gdrive)</label>
+          <input id="gdrive_remote" type="text" placeholder="gdrive" />
+        </div>
+        <div>
+          <label>Carpeta en Google Drive</label>
+          <input id="gdrive_folder" type="text" placeholder="Vivoyoutube/Jugadas" />
+        </div>
+        <div>
+          <label>Ejecutable rclone</label>
+          <input id="rclone_path" type="text" placeholder="rclone" />
+        </div>
+        <div>
+          <label>Pin GPIO Raspberry Pi (BCM)</label>
+          <input id="gpio_button_pin" type="number" min="2" max="27" step="1" />
+        </div>
+      </div>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0; margin-top:8px;">
+        <input id="gpio_button_enabled" type="checkbox" style="width:auto;" />
+        Activar botón físico GPIO en Raspberry Pi (1x=20s, 2x=40s, 3x=60s)
+      </label>
 
       <div class="row">
         <button class="btn-save" onclick="saveConfig()">Guardar Configuración</button>
@@ -189,6 +268,7 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('instagram_scale').value = cfg.instagram_scale || '720x1280';
       document.getElementById('instagram_bitrate').value = cfg.instagram_bitrate || '2500k';
       document.getElementById('instagram_fps').value = String(cfg.instagram_fps ?? 30);
+      document.getElementById('instagram_rotate').value = String(cfg.instagram_rotate ?? 0);
       document.getElementById('dry_run').checked = !!cfg.dry_run;
       document.getElementById('video_mode').value = cfg.video_mode || 'copy';
       document.getElementById('audio_mode').value = cfg.audio_mode || 'silence';
@@ -199,20 +279,160 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('crop_h_pct').value = cfg.crop_h_pct ?? 100;
       document.getElementById('lens_k1').value = cfg.lens_k1 ?? 0;
       document.getElementById('output_scale').value = cfg.output_scale || '1280x720';
+      document.getElementById('replay_enabled').checked = cfg.replay_enabled !== false;
+      document.getElementById('gdrive_enabled').checked = cfg.gdrive_enabled !== false;
+      document.getElementById('gdrive_remote').value = cfg.gdrive_remote || 'gdrive';
+      document.getElementById('gdrive_folder').value = cfg.gdrive_folder || 'Vivoyoutube/Jugadas';
+      document.getElementById('rclone_path').value = cfg.rclone_path || 'rclone';
+      document.getElementById('gpio_button_enabled').checked = !!cfg.gpio_button_enabled;
+      document.getElementById('gpio_button_pin').value = cfg.gpio_button_pin ?? 17;
+      updatePreview();
+      loadSourcePreview(true);
+    }
+
+    function getCropState() {
+      const x = Math.max(0, Math.min(99, Math.round(Number(document.getElementById('crop_x_pct').value || 0))));
+      const y = Math.max(0, Math.min(99, Math.round(Number(document.getElementById('crop_y_pct').value || 0))));
+      const w = Math.max(1, Math.min(100 - x, Math.round(Number(document.getElementById('crop_w_pct').value || 100))));
+      const h = Math.max(1, Math.min(100 - y, Math.round(Number(document.getElementById('crop_h_pct').value || 100))));
+      return { x, y, w, h };
+    }
+
+    function setCropState(x, y, w, h) {
+      x = Math.max(0, Math.min(99, Math.round(x)));
+      y = Math.max(0, Math.min(99, Math.round(y)));
+      w = Math.max(1, Math.min(100 - x, Math.round(w)));
+      h = Math.max(1, Math.min(100 - y, Math.round(h)));
+      document.getElementById('crop_x_pct').value = x;
+      document.getElementById('crop_y_pct').value = y;
+      document.getElementById('crop_w_pct').value = w;
+      document.getElementById('crop_h_pct').value = h;
+      if (x > 0 || y > 0 || w < 100 || h < 100) {
+        document.getElementById('vf_enabled').checked = true;
+      }
       updatePreview();
     }
 
+    function resetCrop() {
+      setCropState(0, 0, 100, 100);
+    }
+
     function updatePreview() {
-      const x = Math.max(0, Math.min(99, Number(document.getElementById('crop_x_pct').value || 0)));
-      const y = Math.max(0, Math.min(99, Number(document.getElementById('crop_y_pct').value || 0)));
-      const w = Math.max(1, Math.min(100 - x, Number(document.getElementById('crop_w_pct').value || 100)));
-      const h = Math.max(1, Math.min(100 - y, Number(document.getElementById('crop_h_pct').value || 100)));
+      const { x, y, w, h } = getCropState();
       const box = document.getElementById('cropBox');
       box.style.left = x + '%';
       box.style.top = y + '%';
       box.style.width = w + '%';
       box.style.height = h + '%';
+      document.getElementById('cropReadout').textContent = `Selección actual: X=${x}% · Y=${y}% · Ancho=${w}% · Alto=${h}%`;
     }
+
+    async function loadSourcePreview(silent = false) {
+      if (!silent) {
+        await saveConfig(true);
+      }
+      const errEl = document.getElementById('sourceError');
+      const img = document.getElementById('sourcePreviewImg');
+      const placeholder = document.getElementById('sourcePlaceholder');
+      const box = document.getElementById('cropBox');
+      errEl.textContent = silent ? '' : 'Cargando frame original...';
+      const res = await fetch('/api/preview?target=source&t=' + Date.now());
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        errEl.textContent = silent ? '' : (data.error || 'No se pudo cargar el frame original.');
+        if (!img.src) {
+          placeholder.textContent = 'Presioná "Cargar Frame Original" cuando la fuente esté disponible.';
+          placeholder.style.display = 'flex';
+          img.style.display = 'none';
+          box.style.display = 'none';
+        }
+        return;
+      }
+      const blob = await res.blob();
+      img.onload = () => {
+        placeholder.style.display = 'none';
+        img.style.display = 'block';
+        box.style.display = 'block';
+        updatePreview();
+      };
+      img.src = URL.createObjectURL(blob);
+      errEl.textContent = '';
+    }
+
+    (function initCropInteraction() {
+      const stage = document.getElementById('cropStage');
+      const box = document.getElementById('cropBox');
+      let dragState = null;
+
+      function pointerToPct(ev) {
+        const rect = stage.getBoundingClientRect();
+        const px = Math.max(0, Math.min(100, ((ev.clientX - rect.left) / rect.width) * 100));
+        const py = Math.max(0, Math.min(100, ((ev.clientY - rect.top) / rect.height) * 100));
+        return { px, py };
+      }
+
+      stage.addEventListener('pointerdown', (ev) => {
+        if (document.getElementById('sourcePreviewImg').style.display === 'none') return;
+        const { px, py } = pointerToPct(ev);
+        const cur = getCropState();
+        const handle = ev.target.dataset ? ev.target.dataset.handle : null;
+
+        if (handle) {
+          dragState = { mode: 'resize', handle, startPx: px, startPy: py, orig: cur };
+        } else if (
+          ev.target === box &&
+          !(cur.w >= 99 && cur.h >= 99)
+        ) {
+          dragState = { mode: 'move', startPx: px, startPy: py, orig: cur };
+        } else {
+          dragState = { mode: 'draw', startPx: px, startPy: py };
+          setCropState(px, py, 1, 1);
+        }
+        stage.setPointerCapture(ev.pointerId);
+        ev.preventDefault();
+      });
+
+      stage.addEventListener('pointermove', (ev) => {
+        if (!dragState) return;
+        const { px, py } = pointerToPct(ev);
+
+        if (dragState.mode === 'draw') {
+          const x = Math.min(dragState.startPx, px);
+          const y = Math.min(dragState.startPy, py);
+          const w = Math.max(2, Math.abs(px - dragState.startPx));
+          const h = Math.max(2, Math.abs(py - dragState.startPy));
+          setCropState(x, y, w, h);
+        } else if (dragState.mode === 'move') {
+          const dx = px - dragState.startPx;
+          const dy = py - dragState.startPy;
+          const nx = Math.max(0, Math.min(100 - dragState.orig.w, dragState.orig.x + dx));
+          const ny = Math.max(0, Math.min(100 - dragState.orig.h, dragState.orig.y + dy));
+          setCropState(nx, ny, dragState.orig.w, dragState.orig.h);
+        } else if (dragState.mode === 'resize') {
+          let left = dragState.orig.x;
+          let top = dragState.orig.y;
+          let right = dragState.orig.x + dragState.orig.w;
+          let bottom = dragState.orig.y + dragState.orig.h;
+
+          if (dragState.handle.includes('w')) left = Math.min(right - 2, Math.max(0, px));
+          if (dragState.handle.includes('e')) right = Math.max(left + 2, Math.min(100, px));
+          if (dragState.handle.includes('n')) top = Math.min(bottom - 2, Math.max(0, py));
+          if (dragState.handle.includes('s')) bottom = Math.max(top + 2, Math.min(100, py));
+          setCropState(left, top, right - left, bottom - top);
+        }
+      });
+
+      function endDrag(ev) {
+        if (!dragState) return;
+        dragState = null;
+        if (stage.hasPointerCapture(ev.pointerId)) {
+          stage.releasePointerCapture(ev.pointerId);
+        }
+      }
+
+      stage.addEventListener('pointerup', endDrag);
+      stage.addEventListener('pointercancel', endDrag);
+    })();
 
     async function loadRealPreview(target = 'auto') {
       await saveConfig(true);
@@ -244,6 +464,7 @@ HTML_PAGE = """<!DOCTYPE html>
         instagram_scale: document.getElementById('instagram_scale').value,
         instagram_bitrate: document.getElementById('instagram_bitrate').value,
         instagram_fps: Number(document.getElementById('instagram_fps').value || 30),
+        instagram_rotate: Number(document.getElementById('instagram_rotate').value || 0),
         dry_run: document.getElementById('dry_run').checked,
         video_mode: document.getElementById('video_mode').value,
         audio_mode: document.getElementById('audio_mode').value,
@@ -253,7 +474,14 @@ HTML_PAGE = """<!DOCTYPE html>
         crop_w_pct: Number(document.getElementById('crop_w_pct').value || 100),
         crop_h_pct: Number(document.getElementById('crop_h_pct').value || 100),
         lens_k1: Number(document.getElementById('lens_k1').value || 0),
-        output_scale: document.getElementById('output_scale').value
+        output_scale: document.getElementById('output_scale').value,
+        replay_enabled: document.getElementById('replay_enabled').checked,
+        gdrive_enabled: document.getElementById('gdrive_enabled').checked,
+        gdrive_remote: document.getElementById('gdrive_remote').value,
+        gdrive_folder: document.getElementById('gdrive_folder').value,
+        rclone_path: document.getElementById('rclone_path').value,
+        gpio_button_enabled: document.getElementById('gpio_button_enabled').checked,
+        gpio_button_pin: Number(document.getElementById('gpio_button_pin').value || 17)
       };
       const res = await fetch('/api/config', {
         method: 'POST',
@@ -271,6 +499,58 @@ HTML_PAGE = """<!DOCTYPE html>
       refreshStatus();
     }
 
+    async function pressReplayButton() {
+      const res = await fetch('/api/replay/press', { method: 'POST' });
+      const data = await res.json();
+      if (!data.ok) {
+        alert(data.message || 'No se pudo activar el guardado.');
+        return;
+      }
+      if (data.state) {
+        document.getElementById('replayStatusText').textContent = data.state.message || '';
+      }
+      refreshStatus();
+    }
+
+    async function retryReplayUpload(clipId) {
+      const res = await fetch('/api/replay/retry', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ id: clipId })
+      });
+      const data = await res.json();
+      if (!data.ok) alert(data.message);
+      refreshStatus();
+    }
+
+    function renderReplay(replay) {
+      if (!replay) return;
+      if (replay.state && replay.state.message) {
+        document.getElementById('replayStatusText').textContent = replay.state.message;
+      }
+      const listEl = document.getElementById('replayClipsList');
+      listEl.replaceChildren();
+      for (const clip of (replay.clips || [])) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:10px; background:#0f172a; padding:8px 12px; border-radius:8px; border:1px solid #334155; flex-wrap:wrap;';
+        const info = document.createElement('div');
+        info.style.fontSize = '0.82rem';
+        const mb = (clip.size_bytes / (1024 * 1024)).toFixed(1);
+        info.textContent = `${clip.created_at} · ${clip.filename} (${clip.actual_seconds || clip.requested_seconds}s · ${mb} MB) — ${clip.detail}`;
+        row.appendChild(info);
+        if (clip.status === 'local_only' || clip.status === 'upload_error') {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn-save';
+          btn.style.cssText = 'padding:5px 10px; font-size:0.75rem;';
+          btn.textContent = 'Subir a Drive';
+          btn.onclick = () => retryReplayUpload(clip.id);
+          row.appendChild(btn);
+        }
+        listEl.appendChild(row);
+      }
+    }
+
     async function refreshStatus() {
       const res = await fetch('/api/status');
       const data = await res.json();
@@ -279,11 +559,12 @@ HTML_PAGE = """<!DOCTYPE html>
       badge.className = 'badge ' + data.status;
       document.getElementById('lastError').textContent = data.last_error || '';
       document.getElementById('logs').textContent = (data.logs || []).join('\\n') || 'Sin logs aún.';
+      renderReplay(data.replay);
     }
 
     loadConfig();
     refreshStatus();
-    setInterval(refreshStatus, 2500);
+    setInterval(refreshStatus, 1000);
   </script>
 </body>
 </html>
@@ -315,6 +596,7 @@ class Handler(BaseHTTPRequestHandler):
                     "status": manager.status,
                     "last_error": manager.last_error,
                     "logs": list(manager.recent_logs)[-50:],
+                    "replay": manager.replay.get_status(),
                 },
             )
         elif parsed.path == "/api/config":
@@ -341,6 +623,15 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/stop":
             ok, msg = manager.stop()
             self._send_json(200, {"ok": ok, "message": msg})
+        elif self.path == "/api/replay/press":
+            result = manager.replay.register_press()
+            self._send_json(200, result)
+        elif self.path == "/api/replay/retry":
+            length = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(length).decode("utf-8")
+            payload = json.loads(raw or "{}")
+            ok, msg = manager.replay.retry_upload(str(payload.get("id", "")))
+            self._send_json(200, {"ok": ok, "message": msg})
         elif self.path == "/api/config":
             length = int(self.headers.get("Content-Length", 0))
             raw = self.rfile.read(length).decode("utf-8")
@@ -349,13 +640,16 @@ class Handler(BaseHTTPRequestHandler):
             for key in (
                 "source_mode", "rtsp_url", "local_video_path", "stream_target",
                 "youtube_stream_key", "instagram_stream_key", "instagram_rtmp_url",
-                "instagram_scale", "instagram_bitrate", "instagram_fps",
+                "instagram_scale", "instagram_bitrate", "instagram_fps", "instagram_rotate",
                 "dry_run", "video_mode", "audio_mode", "vf_enabled", "crop_x_pct",
-                "crop_y_pct", "crop_w_pct", "crop_h_pct", "lens_k1", "output_scale"
+                "crop_y_pct", "crop_w_pct", "crop_h_pct", "lens_k1", "output_scale",
+                "replay_enabled", "gdrive_enabled", "gdrive_remote", "gdrive_folder",
+                "rclone_path", "gpio_button_enabled", "gpio_button_pin"
             ):
                 if key in updates:
                     cfg[key] = updates[key]
             save_config(cfg)
+            manager.replay.sync_gpio_monitor()
             self._send_json(200, {"ok": True, "message": "Configuración guardada."})
         else:
             self._send_json(404, {"error": "Not found"})
@@ -367,10 +661,12 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     cfg = load_config()
     port = int(cfg.get("web_port", 5000))
+    manager.replay.sync_gpio_monitor()
     print(f"Panel web disponible en http://localhost:{port}")
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
+        manager.replay.stop_gpio_monitor()
         manager.stop()
         server.server_close()

@@ -45,10 +45,21 @@ Desde el **panel web** (`web_ui.py`) o por **CLI** (`raspberry.py`), podés eleg
 
 Ejemplos con `raspberry.py` (probando con `ejemplo.mp4` en `--dry-run`):
 ```powershell
-python raspberry.py --target instagram -i ejemplo.mp4 -d 5 --dry-run
-python raspberry.py --target both --encoder copy -i ejemplo.mp4 -d 5 --dry-run
+python raspberry.py --target instagram --ig-rotate 90 -i ejemplo.mp4 -d 5 --dry-run
+python raspberry.py --target both --encoder copy --ig-rotate 90 -i ejemplo.mp4 -d 5 --dry-run
 ```
 Para transmitir en vivo a Instagram (pegando la Stream Key de Instagram Live Producer):
 ```bash
-python3 raspberry.py --target both --encoder copy --key TU_KEY_YT --ig-key "TU_KEY_IG"
+python3 raspberry.py --target both --encoder copy --ig-rotate 90 --key TU_KEY_YT --ig-key "TU_KEY_IG"
 ```
+
+## 5. Guardar jugadas en Google Drive (1x=20s, 2x=40s, 3x=60s)
+Durante el vivo se mantiene un buffer circular liviano (`-c:v copy` en `replay_buffer/`).
+Al apretar **Guardar Jugada** en el panel web (o un botón físico GPIO en Raspberry Pi conectado entre el pin BCM configurado y GND):
+- **1 pulsación:** guarda los últimos **20 segundos**.
+- **2 pulsaciones:** guarda los últimos **40 segundos**.
+- **3 pulsaciones:** guarda los últimos **60 segundos**.
+
+Los clips `.mp4` se guardan en `clips/` y se suben automáticamente a Google Drive usando `rclone`:
+- En Windows: `winget install Rclone.Rclone` y luego `rclone config` (crear remote llamado `gdrive` de tipo Google Drive).
+- En Raspberry Pi: `sudo apt install -y rclone python3-gpiozero` y luego `rclone config`.
