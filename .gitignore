@@ -4,3 +4,7 @@ streamer.log
 ejemplo.mp4
 replay_buffer/
 clips/
+build/
+dist/
+*.spec
+*.exe

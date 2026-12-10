@@ -28,7 +28,11 @@ from stream_common import (
     supports_hwaccel_d3d11va,
 )
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent
+)
 CONFIG_PATH = BASE_DIR / "config.json"
 EXAMPLE_CONFIG_PATH = BASE_DIR / "config.example.json"
 LOG_PATH = BASE_DIR / "streamer.log"
@@ -65,6 +69,7 @@ CONFIG_DEFAULTS = {
     "logo_x_pct": 5.0,
     "logo_y_pct": 5.0,
     "logo_scale_pct": 18.0,
+    "logo_rotate": 0,
     "reconnect_delay_seconds": 5,
     "ffmpeg_path": "ffmpeg",
     "web_port": 5000,
@@ -261,6 +266,7 @@ def capture_preview_jpeg(cfg: dict, preview_target: str = "auto", include_logo: 
                 logo_x_pct=float(cfg.get("logo_x_pct", 5.0)),
                 logo_y_pct=float(cfg.get("logo_y_pct", 5.0)),
                 logo_scale_pct=float(cfg.get("logo_scale_pct", 18.0)),
+                logo_rotate=normalize_rotation(cfg.get("logo_rotate", 0)),
                 suffix="prev",
             )
         )
@@ -362,6 +368,7 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
         logo_x_pct=float(cfg.get("logo_x_pct", 5.0)),
         logo_y_pct=float(cfg.get("logo_y_pct", 5.0)),
         logo_scale_pct=float(cfg.get("logo_scale_pct", 18.0)),
+        logo_rotate=normalize_rotation(cfg.get("logo_rotate", 0)),
         duration=None,
         dry_run=bool(cfg.get("dry_run", False)),
         loglevel="warning",

@@ -1,5 +1,8 @@
 import json
 import mimetypes
+import sys
+import threading
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -118,6 +121,7 @@ HTML_PAGE = """<!DOCTYPE html>
           <select id="instagram_fps">
             <option value="30">30 fps (Recomendado)</option>
             <option value="25">25 fps</option>
+            <option value="20">20 fps (Nativo cámara - menos CPU)</option>
           </select>
         </div>
         <div>
@@ -239,9 +243,20 @@ HTML_PAGE = """<!DOCTYPE html>
           <input id="logo_y_pct" type="number" min="0" max="98" step="1" oninput="updateLogoPreview()" />
         </div>
       </div>
-      <div style="margin-top:8px;">
-        <label style="display:inline-block; margin:0 8px 0 0;">Escala exacta (%):</label>
-        <input id="logo_scale_pct" type="number" min="3" max="70" step="1" style="width:90px; display:inline-block; padding:6px 8px;" oninput="syncLogoScale(this.value)" />
+      <div style="margin-top:8px; display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+        <div>
+          <label style="display:inline-block; margin:0 8px 0 0;">Escala exacta (%):</label>
+          <input id="logo_scale_pct" type="number" min="3" max="70" step="1" style="width:90px; display:inline-block; padding:6px 8px;" oninput="syncLogoScale(this.value)" />
+        </div>
+        <div>
+          <label style="display:inline-block; margin:0 8px 0 0;">Rotación del logo:</label>
+          <select id="logo_rotate" style="width:auto; display:inline-block; padding:6px 10px;" onchange="updateLogoPreview()">
+            <option value="0">0° (Sin girar)</option>
+            <option value="90">90° horario</option>
+            <option value="270">90° antihorario (-90°)</option>
+            <option value="180">180° (invertido)</option>
+          </select>
+        </div>
       </div>
       <div class="row" style="margin-top:10px; gap:6px;">
         <button type="button" class="btn-ig" style="padding:6px 10px; font-size:0.78rem;" onclick="setLogoCanvasMode('instagram')">Canvas Vertical (Instagram 9:16)</button>
@@ -343,6 +358,7 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('logo_y_pct').value = cfg.logo_y_pct ?? 5;
       document.getElementById('logo_scale_pct').value = cfg.logo_scale_pct ?? 18;
       document.getElementById('logo_scale_range').value = cfg.logo_scale_pct ?? 18;
+      document.getElementById('logo_rotate').value = String(cfg.logo_rotate ?? 0);
       document.getElementById('replay_enabled').checked = cfg.replay_enabled !== false;
       document.getElementById('gdrive_enabled').checked = cfg.gdrive_enabled !== false;
       document.getElementById('gdrive_remote').value = cfg.gdrive_remote || 'gdrive';
@@ -463,15 +479,18 @@ HTML_PAGE = """<!DOCTYPE html>
 
     function updateLogoPreview() {
       const { x, y, s } = getLogoState();
+      const rot = Number(document.getElementById('logo_rotate').value || 0);
       const box = document.getElementById('logoBox');
+      const img = document.getElementById('logoOverlayImg');
       const enabled = document.getElementById('logo_enabled').checked;
       box.style.width = s + '%';
       box.style.left = x + '%';
       box.style.top = y + '%';
       box.style.opacity = enabled ? '1' : '0.35';
+      img.style.transform = `rotate(${rot}deg)`;
       document.getElementById('logoScaleVal').textContent = String(Math.round(s));
       document.getElementById('logoReadout').textContent =
-        `Logo (${logoCanvasMode === 'instagram' ? 'Vertical 9:16' : 'Horizontal 16:9'}): X=${Math.round(x)}% · Y=${Math.round(y)}% · Ancho=${Math.round(s)}%` +
+        `Logo (${logoCanvasMode === 'instagram' ? 'Vertical 9:16' : 'Horizontal 16:9'}): X=${Math.round(x)}% · Y=${Math.round(y)}% · Ancho=${Math.round(s)}% · Rotación=${rot}°` +
         (enabled ? '' : ' (desactivado)');
     }
 
@@ -718,6 +737,7 @@ HTML_PAGE = """<!DOCTYPE html>
         logo_x_pct: Number(document.getElementById('logo_x_pct').value || 0),
         logo_y_pct: Number(document.getElementById('logo_y_pct').value || 0),
         logo_scale_pct: Number(document.getElementById('logo_scale_pct').value || 18),
+        logo_rotate: Number(document.getElementById('logo_rotate').value || 0),
         replay_enabled: document.getElementById('replay_enabled').checked,
         gdrive_enabled: document.getElementById('gdrive_enabled').checked,
         gdrive_remote: document.getElementById('gdrive_remote').value,
@@ -903,7 +923,7 @@ class Handler(BaseHTTPRequestHandler):
                 "instagram_scale", "instagram_bitrate", "instagram_fps", "instagram_rotate",
                 "dry_run", "video_mode", "audio_mode", "vf_enabled", "crop_x_pct",
                 "crop_y_pct", "crop_w_pct", "crop_h_pct", "lens_k1", "output_scale",
-                "logo_enabled", "logo_path", "logo_x_pct", "logo_y_pct", "logo_scale_pct",
+                "logo_enabled", "logo_path", "logo_x_pct", "logo_y_pct", "logo_scale_pct", "logo_rotate",
                 "replay_enabled", "gdrive_enabled", "gdrive_remote", "gdrive_folder",
                 "rclone_path", "gpio_button_enabled", "gpio_button_pin"
             ):
@@ -924,6 +944,8 @@ if __name__ == "__main__":
     port = int(cfg.get("web_port", 5000))
     manager.replay.sync_gpio_monitor()
     print(f"Panel web disponible en http://localhost:{port}")
+    if getattr(sys, "frozen", False):
+        threading.Timer(0.8, webbrowser.open, args=(f"http://localhost:{port}",)).start()
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     try:
         server.serve_forever()

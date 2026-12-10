@@ -221,26 +221,35 @@ def build_logo_overlay_steps(
     logo_x_pct: float = 5.0,
     logo_y_pct: float = 5.0,
     logo_scale_pct: float = 18.0,
+    logo_rotate: int | str | None = 0,
     suffix: str = "lg",
 ) -> list[str]:
     """Build filtergraph steps to scale and overlay a PNG logo onto a video stream."""
     x_frac = max(0.0, min(99.0, float(logo_x_pct))) / 100.0
     y_frac = max(0.0, min(99.0, float(logo_y_pct))) / 100.0
     w_frac = max(2.0, min(80.0, float(logo_scale_pct))) / 100.0
+    rot_filters = build_rotation_filters(logo_rotate)
 
     scaled_label = f"[{suffix}_scaled]"
     steps: list[str] = []
     if target_width > 0:
         logo_px = max(16, int(round(target_width * w_frac)))
         logo_px = logo_px - (logo_px % 2)
-        steps.append(f"{logo_label}scale={logo_px}:-1:flags=lanczos,format=rgba{scaled_label}")
+        logo_chain = ["format=rgba", *rot_filters, f"scale={logo_px}:-1:flags=lanczos", "format=rgba"]
+        steps.append(f"{logo_label}{','.join(logo_chain)}{scaled_label}")
         bg_for_overlay = bg_label
     else:
         bg_ref = f"[{suffix}_bgref]"
         bg_main = f"[{suffix}_bgmain]"
         steps.append(f"{bg_label}split=2{bg_ref}{bg_main}")
+        if rot_filters:
+            rot_label = f"[{suffix}_rot]"
+            steps.append(f"{logo_label}format=rgba,{','.join(rot_filters)}{rot_label}")
+            scale_in = rot_label
+        else:
+            scale_in = logo_label
         steps.append(
-            f"{logo_label}{bg_ref}scale=w=rw*{w_frac:.4f}:h=-1:flags=lanczos,format=rgba{scaled_label}"
+            f"{scale_in}{bg_ref}scale=w=rw*{w_frac:.4f}:h=-1:flags=lanczos,format=rgba{scaled_label}"
         )
         bg_for_overlay = bg_main
 
@@ -416,6 +425,7 @@ def build_stream_command(
     logo_x_pct: float = 5.0,
     logo_y_pct: float = 5.0,
     logo_scale_pct: float = 18.0,
+    logo_rotate: int | str | None = 0,
     duration: int | None = None,
     dry_run: bool = False,
     loglevel: str = "warning",
@@ -478,6 +488,7 @@ def build_stream_command(
                     "[v_yt_bg]", "[lg_yt_in]", "[v_yt]",
                     target_width=yt_width, pix_fmt=yt_pix_fmt,
                     logo_x_pct=logo_x_pct, logo_y_pct=logo_y_pct, logo_scale_pct=logo_scale_pct,
+                    logo_rotate=logo_rotate,
                     suffix="lg_yt",
                 )
             )
@@ -486,6 +497,7 @@ def build_stream_command(
                     "[v_ig_bg]", "[lg_ig_in]", "[v_ig]",
                     target_width=ig_width, pix_fmt=ig_pix_fmt,
                     logo_x_pct=logo_x_pct, logo_y_pct=logo_y_pct, logo_scale_pct=logo_scale_pct,
+                    logo_rotate=logo_rotate,
                     suffix="lg_ig",
                 )
             )
@@ -556,6 +568,7 @@ def build_stream_command(
                     "[v_yt_bg]", f"[{logo_input_idx}:v]", "[v_yt]",
                     target_width=yt_width, pix_fmt=yt_pix_fmt,
                     logo_x_pct=logo_x_pct, logo_y_pct=logo_y_pct, logo_scale_pct=logo_scale_pct,
+                    logo_rotate=logo_rotate,
                     suffix="lg_yt",
                 )
             )
@@ -586,6 +599,7 @@ def build_stream_command(
                 "[v_ig_bg]", f"[{logo_input_idx}:v]", "[v_ig]",
                 target_width=ig_width, pix_fmt=ig_pix_fmt,
                 logo_x_pct=logo_x_pct, logo_y_pct=logo_y_pct, logo_scale_pct=logo_scale_pct,
+                logo_rotate=logo_rotate,
                 suffix="lg_ig",
             )
         )

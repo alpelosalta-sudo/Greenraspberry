@@ -33,7 +33,11 @@ def resolve_ffmpeg_executable(explicit_path: str | None = None) -> str:
         return explicit_path
     if shutil.which("ffmpeg"):
         return "ffmpeg"
-    config_file = Path(__file__).resolve().parent / "config.json"
+    config_file = (
+        Path(sys.executable).resolve().parent
+        if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parent
+    ) / "config.json"
     if config_file.is_file():
         try:
             cfg = json.loads(config_file.read_text(encoding="utf-8"))
@@ -242,7 +246,11 @@ def main() -> None:
     yt_target = f"{DEFAULT_RTMP_URL}/{args.key.strip()}"
     ig_target = f"{args.ig_url.rstrip('/')}/{args.ig_key.strip()}" if args.ig_key.strip() else None
 
-    base_dir = Path(__file__).resolve().parent
+    base_dir = (
+        Path(sys.executable).resolve().parent
+        if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parent
+    )
     replay_dir = base_dir / "replay_buffer"
     replay_mgr = None
     if args.replay:
