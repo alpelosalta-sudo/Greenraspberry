@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Videos de Pádel</title>
+  <?!= include('Estilos') ?>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="club-header">
+      <img id="clubLogo" class="club-logo hidden" alt="Logo del club" />
+      <div>
+        <h1 id="clubNombre" class="club-title">Portal de Videos de Pádel</h1>
+        <p id="clubSubtitulo" class="club-subtitle">Buscá, descargá y pedí publicar tus mejores jugadas</p>
+      </div>
+    </header>
+
+    <div class="stepper" aria-live="polite">
+      <span id="stepperTexto" class="stepper-badge">Paso 1 de 2 · Tus datos</span>
+      <div class="stepper-bar" aria-hidden="true">
+        <div id="stepperFill" class="stepper-fill"></div>
+      </div>
+    </div>
+
+    <div id="errorGlobal" class="alert alert-error hidden" role="alert"></div>
+
+    <!-- PASO 1: FORMULARIO -->
+    <section id="vistaPaso1" aria-label="Formulario de búsqueda">
+      <form id="formBusqueda" class="card" novalidate>
+        <h2 class="section-title">Encontrá los videos de tu partido</h2>
+        <p class="section-desc">Elegí la cancha, el día y el horario en que jugaste.</p>
+
+        <!-- Honeypot anti-bots -->
+        <div class="hp-wrap" aria-hidden="true">
+          <label for="campoExtra">Dejar vacío</label>
+          <input id="campoExtra" name="campoExtra" type="text" tabindex="-1" autocomplete="off" />
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="usuarioIg">
+            <span>Usuario de Instagram</span>
+            <span class="badge-opt">Opcional</span>
+          </label>
+          <input
+            id="usuarioIg"
+            class="input-ctrl"
+            type="text"
+            inputmode="text"
+            autocapitalize="none"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Ej: juan.perez_10 o link de tu perfil"
+            aria-describedby="igAyuda igPreview igError"
+          />
+          <div id="igAyuda" class="field-help">Solo hace falta si querés que el club publique tu jugada y te etiquete.</div>
+          <div id="igPreview" class="ig-preview hidden"></div>
+          <div id="igError" class="field-error hidden" role="alert"></div>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="canchaSelect">
+            <span>Cancha donde jugaste</span>
+            <span class="badge-opt">Obligatorio</span>
+          </label>
+          <select id="canchaSelect" class="select-ctrl" required aria-describedby="canchaError"></select>
+          <div id="canchaError" class="field-error hidden" role="alert"></div>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="fechaInput">
+            <span>Fecha en que jugaste</span>
+            <span class="badge-opt">Obligatorio</span>
+          </label>
+          <input id="fechaInput" class="input-ctrl" type="date" required aria-describedby="fechaError" />
+          <div id="fechaError" class="field-error hidden" role="alert"></div>
+        </div>
+
+        <div class="field">
+          <div class="field-label">
+            <span>Rango horario (entre 1 y <span id="maxHorasLabel">4</span> h)</span>
+            <span class="badge-opt">Obligatorio</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label class="field-help" for="desdeSelect" style="display:block; margin-bottom:4px;">Desde</label>
+              <select id="desdeSelect" class="select-ctrl" required aria-describedby="rangoError"></select>
+            </div>
+            <div>
+              <label class="field-help" for="hastaSelect" style="display:block; margin-bottom:4px;">Hasta</label>
+              <select id="hastaSelect" class="select-ctrl" required aria-describedby="rangoError"></select>
+            </div>
+          </div>
+          <div id="rangoError" class="field-error hidden" role="alert"></div>
+        </div>
+
+        <div class="field">
+          <label class="check-row" for="aceptaTerminos">
+            <input id="aceptaTerminos" type="checkbox" aria-describedby="terminosError" />
+            <span class="check-text">
+              Leí y acepto los
+              <a id="linkTerminos" href="<?= urlTerminos || '?pagina=terminos' ?>" target="_blank" rel="noopener noreferrer">Términos y Condiciones</a>
+            </span>
+          </label>
+          <div id="terminosError" class="field-error hidden" role="alert"></div>
+        </div>
+
+        <button id="btnContinuar" class="btn btn-primary" type="submit" disabled>
+          Continuar
+        </button>
+      </form>
+    </section>
+
+    <!-- PASO 2: RESULTADOS -->
+    <section id="vistaPaso2" class="hidden" aria-label="Resultados de videos">
+      <div class="results-top">
+        <button id="btnVolver" class="btn btn-secondary" type="button">
+          ← Volver a buscar
+        </button>
+        <div id="resumenBusqueda" class="results-summary"></div>
+      </div>
+
+      <div id="alertaPublicacionOk" class="alert alert-success hidden" role="status"></div>
+      <div id="alertaPaso2Error" class="alert alert-error hidden" role="alert"></div>
+
+      <div id="bloqueIgFaltante" class="card hidden">
+        <label class="field-label" for="usuarioIgPaso2">
+          <span>Ingresá tu Instagram para etiquetarte</span>
+          <span class="badge-opt">Obligatorio para publicar</span>
+        </label>
+        <input
+          id="usuarioIgPaso2"
+          class="input-ctrl"
+          type="text"
+          autocapitalize="none"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Ej: juan.perez_10"
+          aria-describedby="igPaso2Preview igPaso2Error"
+        />
+        <div id="igPaso2Preview" class="ig-preview hidden"></div>
+        <div id="igPaso2Error" class="field-error hidden" role="alert"></div>
+      </div>
+
+      <div id="sinResultados" class="card hidden">
+        <h2 class="section-title">No encontramos videos en ese horario</h2>
+        <p class="section-desc" style="margin-bottom:0;">
+          Revisá la cancha y el horario elegido. Los videos aparecen hasta un minuto después de apretar el botón verde en la cancha.
+        </p>
+      </div>
+
+      <div id="listaClips"></div>
+
+      <details class="iphone-help">
+        <summary>¿Usás iPhone? Cómo guardar el video en tu galería</summary>
+        <p style="margin:8px 0 0;">
+          1) Tocá <strong>Descargar</strong>. 2) Si Safari abre el video en lugar de descargarlo, tocá el ícono de <strong>Compartir</strong> (cuadrado con flecha hacia arriba) → <strong>Guardar en Archivos</strong> o tocá el video en Drive y elegí <strong>Descargar</strong>. Luego desde Archivos podés tocar <strong>Guardar video</strong> para pasarlo a Fotos.
+        </p>
+      </details>
+    </section>
+  </main>
+
+  <div id="barraPublicar" class="sticky-bar hidden">
+    <div class="sticky-bar-inner">
+      <button id="btnEnviarPublicacion" class="btn btn-publish" type="button" disabled>
+        Enviar pedido de publicación (0)
+      </button>
+    </div>
+  </div>
+
+  <script>
+    window.PORTAL_BOOT = {
+      datos: <?!= datosInicialesJson ?>,
+      errorInicial: <?!= errorInicialJson ?>,
+      urlTerminos: <?!= urlTerminosJson ?>
+    };
+  </script>
+  <?!= include('Scripts') ?>
+</body>
+</html>

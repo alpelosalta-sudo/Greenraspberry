@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.log
+config.json
+ejemplo.mp4
+replay_buffer/
+clips/

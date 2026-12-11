@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Términos y Condiciones — Videos Pádel</title>
+  <?
+    var c = cfg || {};
+    var version = escaparHtml(c.TERMINOS_VERSION || '1.0');
+    var fechaPub = escaparHtml(c.FECHA_PUBLICACION_TERMINOS || '[FECHA DE PUBLICACIÓN]');
+    var razonSocial = escaparHtml(c.RAZON_SOCIAL || '[RAZÓN SOCIAL]');
+    var cuit = escaparHtml(c.CUIT || '[CUIT]');
+    var domicilio = escaparHtml(c.DOMICILIO || '[DOMICILIO]');
+    var nombreClub = escaparHtml(c.NOMBRE_CLUB || '[NOMBRE DEL CLUB]');
+    var emailContacto = escaparHtml(c.EMAIL_CONTACTO || '[EMAIL DE CONTACTO]');
+    var retencionDias = escaparHtml(c.RETENCION_DIAS || '30');
+  ?>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px 14px 40px;
+      background: #0b1320;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+      font-size: 15px;
+    }
+    .doc {
+      max-width: 720px;
+      margin: 0 auto;
+      background: #131f33;
+      border: 1px solid #2a3e5e;
+      border-radius: 14px;
+      padding: 20px 18px;
+    }
+    .meta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      background: #0d1727;
+      border: 1px solid #2a3e5e;
+      border-radius: 10px;
+      margin-bottom: 16px;
+      font-size: 0.88rem;
+      color: #86efac;
+      font-weight: 700;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 1.32rem;
+      line-height: 1.3;
+      color: #f8fafc;
+    }
+    h2 {
+      margin: 22px 0 8px;
+      font-size: 1.05rem;
+      color: #86efac;
+      border-bottom: 1px solid #233654;
+      padding-bottom: 4px;
+    }
+    p {
+      margin: 8px 0;
+    }
+    ol.alpha {
+      margin: 8px 0 10px;
+      padding-left: 22px;
+      list-style-type: lower-alpha;
+    }
+    ol.alpha li {
+      margin-bottom: 6px;
+    }
+    .aviso-borrador {
+      padding: 10px 12px;
+      border-left: 4px solid #f59e0b;
+      background: rgba(245, 158, 11, 0.12);
+      border-radius: 6px;
+      font-size: 0.9rem;
+      color: #fde68a;
+      margin: 12px 0 16px;
+    }
+    .btn-cerrar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #f8fafc;
+      font-weight: 700;
+      font-size: 0.92rem;
+      cursor: pointer;
+      margin-top: 16px;
+    }
+  </style>
+</head>
+<body>
+  <article class="doc">
+    <div class="meta-bar">
+      <span>Versión: <?= version ?></span>
+      <span>Vigente desde: <?= fechaPub ?></span>
+    </div>
+
+    <h1>Términos y Condiciones de Uso del Servicio de Videos de Pádel</h1>
+
+    <p><strong>Versión:</strong> <?= version ?> — <strong>Vigente desde:</strong> <?= fechaPub ?></p>
+
+    <blockquote class="aviso-borrador">
+      <strong>Borrador para revisión profesional.</strong> Antes de publicarlo, un abogado matriculado en Salta tiene que revisarlo y completar los datos entre corchetes.
+    </blockquote>
+
+    <h2>1. Quién presta el servicio</h2>
+    <p>El servicio de grabación, consulta y descarga de videos (el <strong>"Servicio"</strong>) lo presta <strong><?= razonSocial ?></strong>, CUIT <strong><?= cuit ?></strong>, con domicilio en <strong><?= domicilio ?></strong>, ciudad de Salta, Provincia de Salta, República Argentina. Es titular del complejo deportivo <strong><?= nombreClub ?></strong> (en adelante, <strong>"el Club"</strong>).</p>
+    <p>Contacto para consultas, reclamos y ejercicio de derechos: <strong><?= emailContacto ?></strong>.</p>
+
+    <h2>2. Aceptación</h2>
+    <p>2.1. Estos Términos y Condiciones (los <strong>"Términos"</strong>) regulan el uso del Servicio por parte de toda persona que accede al formulario mediante el código QR ubicado en las canchas o por cualquier otro medio (el <strong>"Usuario"</strong>).</p>
+    <p>2.2. Al tildar la casilla "Acepto los Términos y Condiciones" y presionar "Continuar", el Usuario declara haber leído, entendido y aceptado íntegramente estos Términos. Esa acción constituye un <strong>consentimiento expreso, libre e informado</strong>, otorgado por medios electrónicos, conforme a los artículos 53 y 288 del Código Civil y Comercial de la Nación, el artículo 31 de la Ley 11.723 y los artículos 5 y 6 de la Ley 25.326.</p>
+    <p>2.3. Si el Usuario no está de acuerdo con estos Términos, no debe utilizar el Servicio.</p>
+    <p>2.4. El Club registra la fecha, la hora y la versión de los Términos aceptada por cada Usuario como constancia del consentimiento.</p>
+
+    <h2>3. Aviso de grabación</h2>
+    <p>3.1. Las canchas de pádel del Club cuentan con cámaras que <strong>graban imagen y sonido</strong> durante su uso. Esta circunstancia está informada mediante cartelería visible en el ingreso a cada cancha.</p>
+    <p>3.2. Las grabaciones se realizan con fines recreativos, deportivos y promocionales, y para el control interno de la ocupación de las canchas. <strong>No constituyen un servicio de seguridad ni de vigilancia</strong>, y el Club no garantiza que las cámaras registren todo lo que ocurre en la cancha.</p>
+
+    <h2>4. Edad mínima</h2>
+    <p>4.1. El Servicio está destinado a <strong>personas mayores de 18 años</strong>.</p>
+    <p>4.2. Cuando en el video aparezca una persona menor de 18 años, solo su madre, padre o representante legal podrá aceptar estos Términos en su nombre. Quien acepta en esas condiciones declara bajo su responsabilidad que tiene esa calidad y que actúa en el interés del menor.</p>
+    <p>4.3. El Club no publicará en redes sociales videos en los que se identifique a menores de edad sin la conformidad expresa de su representante legal, y retirará de inmediato cualquier contenido de ese tipo cuando se lo soliciten.</p>
+
+    <h2>5. Autorización de uso de imagen y voz</h2>
+    <p>5.1. El Usuario <strong>autoriza al Club</strong>, en forma <strong>gratuita</strong>, <strong>no exclusiva</strong>, para <strong>todo el mundo</strong> y <strong>por el plazo máximo que permita la ley</strong>, a captar, grabar, reproducir, editar, recortar, musicalizar, subtitular, comunicar públicamente, publicar y distribuir su imagen, su voz y su nombre de usuario de redes sociales contenidos en los videos grabados en las canchas (el <strong>"Material"</strong>), por cualquier medio conocido o por conocerse, incluidos sin limitación:</p>
+    <ol class="alpha">
+      <li>las redes sociales y canales del Club (Instagram, TikTok, YouTube, Facebook u otras);</li>
+      <li>el sitio web, pantallas, cartelería y material publicitario del Club;</li>
+      <li>campañas de promoción del Club, de sus eventos, torneos y servicios;</li>
+      <li>acciones con patrocinadores, marcas asociadas y medios de prensa.</li>
+    </ol>
+    <p>5.2. <strong>Uso monetizado.</strong> El Usuario acepta expresamente que el Club pueda <strong>obtener ingresos</strong> con el Material, ya sea en forma directa o indirecta. Esto incluye los programas de monetización de las plataformas, la publicidad insertada en los videos o junto a ellos, los acuerdos con patrocinadores y la cesión o sublicencia del Material a terceros vinculados a esos fines.</p>
+    <p>5.3. <strong>Sin contraprestación.</strong> El Usuario reconoce que la autorización es gratuita y <strong>renuncia a reclamar</strong> cualquier remuneración, regalía, participación en ingresos o compensación económica por el uso del Material conforme a estos Términos.</p>
+    <p>5.4. <strong>Revocación.</strong> Conforme al artículo 31 de la Ley 11.723, el Usuario puede revocar la autorización para <strong>usos futuros</strong> escribiendo a <strong><?= emailContacto ?></strong>. La revocación:</p>
+    <ol class="alpha">
+      <li>no afecta los usos realizados antes de recibirla;</li>
+      <li>obliga al Club a dejar de publicar nuevo Material del Usuario y a retirar, dentro de un plazo razonable no mayor a <strong>10 días hábiles</strong>, las publicaciones que estén bajo su control;</li>
+      <li>no alcanza al Material que terceros ajenos al Club hayan descargado, copiado o compartido, sobre el cual el Club no tiene control;</li>
+      <li>deja a salvo el derecho del Club a ser resarcido de los daños que la revocación le cause, en los términos de la ley.</li>
+    </ol>
+    <p>5.5. El Club se compromete a <strong>no utilizar el Material de forma que afecte el honor, la intimidad o la reputación del Usuario</strong>, ni en contextos políticos, religiosos o de contenido sexual.</p>
+
+    <h2>6. Otras personas que aparecen en los videos</h2>
+    <p>6.1. En los videos pueden aparecer otros jugadores y terceros. La aceptación de estos Términos por parte de un Usuario <strong>solo obliga a ese Usuario</strong> respecto de su propia imagen.</p>
+    <p>6.2. Al solicitar la publicación de un video (cláusula 8), el Usuario declara haber informado a las demás personas que aparecen en él de su intención de que el Club lo publique.</p>
+    <p>6.3. Cualquier persona que aparezca en un video publicado por el Club, haya aceptado o no estos Términos, puede pedir que se lo retire escribiendo a <strong><?= emailContacto ?></strong>. El Club lo retirará de las cuentas bajo su control dentro de los <strong>10 días hábiles</strong> siguientes.</p>
+
+    <h2>7. Consulta y descarga de videos</h2>
+    <p>7.1. El Servicio permite al Usuario buscar los videos indicando la cancha, la fecha y el rango horario en el que jugó, y descargarlos.</p>
+    <p>7.2. El Usuario se compromete a utilizar los videos descargados <strong>solo para fines personales y no comerciales</strong>, como guardarlos o compartirlos en sus propias redes sociales. Queda prohibido:</p>
+    <ol class="alpha">
+      <li>usarlos con fines comerciales o publicitarios propios o de terceros;</li>
+      <li>editarlos o difundirlos de forma que afecte el honor, la intimidad o la imagen de otras personas que aparecen en ellos;</li>
+      <li>quitar las marcas, logos o créditos del Club que tengan incorporados.</li>
+    </ol>
+    <p>7.3. El Usuario es <strong>el único responsable</strong> del uso que haga de los videos que descarga y de las consecuencias de compartirlos.</p>
+    <p>7.4. El Servicio permite buscar videos indicando cancha, fecha y horario, por lo que <strong>cualquier persona que conozca esos datos podría acceder a los mismos videos</strong>. El Usuario lo entiende y lo acepta.</p>
+
+    <h2>8. Pedido de publicación en redes sociales</h2>
+    <p>8.1. Al tildar la casilla junto a un video, el Usuario <strong>solicita</strong> al Club que lo publique en sus redes sociales y lo etiquete con el usuario de Instagram que informó.</p>
+    <p>8.2. El pedido <strong>no obliga al Club a publicar</strong>. El Club decide libremente qué publicar, cuándo, en qué red y con qué edición, y puede no publicar ningún video sin necesidad de explicar por qué.</p>
+    <p>8.3. El Usuario declara que el usuario de Instagram que informa <strong>le pertenece</strong>. El Club no es responsable por etiquetas erróneas causadas por datos mal cargados o pertenecientes a otra persona, y las corregirá o eliminará cuando se lo pidan.</p>
+
+    <h2>9. Datos personales</h2>
+    <p>9.1. <strong>Responsable de la base de datos:</strong> <?= razonSocial ?>, con el domicilio y el contacto indicados en la cláusula 1.</p>
+    <p>9.2. <strong>Datos que se recolectan:</strong> el usuario de Instagram (opcional), la cancha, la fecha y el horario consultados, la fecha y hora de aceptación de los Términos, los pedidos de publicación y la imagen y voz contenidas en los videos.</p>
+    <p>9.3. <strong>Finalidades:</strong> permitir la búsqueda y descarga de videos; gestionar los pedidos de publicación y etiquetado; dejar constancia del consentimiento; elaborar estadísticas internas de uso; y promocionar el Club conforme a la cláusula 5.</p>
+    <p>9.4. <strong>Destinatarios:</strong> los datos se almacenan en servicios de Google (Google Drive y Google Sheets), que pueden tener servidores fuera de Argentina, y los publicados en redes sociales quedan sujetos a las políticas de esas plataformas. El Usuario consiente esas transferencias. Los datos no se venden ni se ceden a terceros para fines distintos de los indicados.</p>
+    <p>9.5. <strong>Conservación:</strong> los videos se conservan <strong><?= retencionDias ?> días</strong> desde su grabación y luego se eliminan del Servicio, salvo los que el Club haya seleccionado para publicar. Los registros de aceptación se conservan mientras sea necesario como prueba del consentimiento.</p>
+    <p>9.6. <strong>Carácter de los datos:</strong> informar el usuario de Instagram es <strong>opcional</strong>. Sin él, el Usuario puede buscar y descargar videos, pero no pedir su publicación con etiqueta.</p>
+    <p>9.7. <strong>Derechos del titular:</strong> el Usuario puede ejercer sus derechos de acceso, rectificación, actualización y supresión escribiendo a <strong><?= emailContacto ?></strong>, conforme a los artículos 14, 15 y 16 de la Ley 25.326.</p>
+    <p>9.8. <strong>Leyenda legal obligatoria:</strong> El titular de los datos personales tiene la facultad de ejercer el derecho de acceso a los mismos en forma gratuita a intervalos no inferiores a seis meses, salvo que se acredite un interés legítimo al efecto conforme lo establecido en el artículo 14, inciso 3 de la Ley Nº 25.326. La AGENCIA DE ACCESO A LA INFORMACIÓN PÚBLICA, en su carácter de Órgano de Control de la Ley Nº 25.326, tiene la atribución de atender las denuncias y reclamos que interpongan quienes resulten afectados en sus derechos por incumplimiento de las normas vigentes en materia de protección de datos personales.</p>
+
+    <h2>10. Titularidad de los videos</h2>
+    <p>Los videos son grabados con equipos del Club y constituyen registros de su propiedad. La descarga no transfiere al Usuario ningún derecho sobre ellos más allá del uso personal previsto en la cláusula 7.</p>
+
+    <h2>11. Disponibilidad del Servicio</h2>
+    <p>11.1. El Servicio es <strong>gratuito</strong> y se presta <strong>"tal como está" y "según disponibilidad"</strong>.</p>
+    <p>11.2. El Club <strong>no garantiza</strong> que todos los partidos se graben, que las grabaciones tengan una calidad determinada, que el Servicio funcione sin interrupciones ni errores, ni que los videos estén disponibles en un momento dado. Puede haber cortes de luz o de internet, fallas de las cámaras, de los equipos o de los servicios de Google, y tareas de mantenimiento.</p>
+    <p>11.3. El Club puede modificar, suspender o dar de baja el Servicio en cualquier momento, sin que eso genere derecho a reclamo alguno.</p>
+
+    <h2>12. Limitación de responsabilidad</h2>
+    <p>12.1. <strong>En la máxima medida permitida por la legislación aplicable</strong>, el Club no será responsable por:</p>
+    <ol class="alpha">
+      <li>la falta de grabación, la pérdida, la eliminación o la mala calidad de cualquier video;</li>
+      <li>las interrupciones, fallas o errores del Servicio, o de los servicios de terceros de los que depende (Google, redes sociales, proveedores de internet);</li>
+      <li>el uso que el Usuario o terceros hagan de los videos descargados o compartidos;</li>
+      <li>los comentarios, reacciones, reproducciones, descargas o usos que terceros realicen sobre el Material publicado en redes sociales;</li>
+      <li>las decisiones que tomen las plataformas de redes sociales sobre el Material, como su eliminación, restricción o monetización;</li>
+      <li>los daños derivados de datos falsos, erróneos o ajenos informados por el Usuario.</li>
+    </ol>
+    <p>12.2. Nada de lo previsto en estos Términos limita la responsabilidad del Club en los casos en que la ley no permite hacerlo, como los daños causados con dolo o culpa grave, ni restringe los derechos que la Ley 24.240 de Defensa del Consumidor reconoce al Usuario.</p>
+
+    <h2>13. Indemnidad</h2>
+    <p>El Usuario se obliga a mantener indemne al Club frente a cualquier reclamo de terceros, incluidas las demás personas que aparecen en los videos, que tenga origen en el uso indebido de los videos por parte del Usuario, en el incumplimiento de estos Términos o en la falsedad de los datos y declaraciones que realizó.</p>
+
+    <h2>14. Modificaciones</h2>
+    <p>El Club puede modificar estos Términos. La versión vigente estará siempre disponible en el enlace que aparece junto a la casilla de aceptación, indicando su número de versión y fecha. Los cambios rigen para los usos del Servicio posteriores a su publicación, y cada nuevo uso del Servicio requiere aceptar la versión vigente.</p>
+
+    <h2>15. Ley aplicable y jurisdicción</h2>
+    <p>Estos Términos se rigen por las leyes de la República Argentina. Ante cualquier controversia, las partes se someten a los tribunales ordinarios de la ciudad de Salta, Provincia de Salta, sin perjuicio de los derechos que la legislación de defensa del consumidor otorga al Usuario en materia de jurisdicción.</p>
+
+    <h2>16. Disposiciones finales</h2>
+    <p>Si alguna cláusula de estos Términos fuera declarada inválida, las demás seguirán vigentes. La falta de ejercicio de un derecho por parte del Club no implica renuncia a él.</p>
+
+    <button class="btn-cerrar" type="button" onclick="window.close()">Cerrar esta pestaña</button>
+  </article>
+</body>
+</html>

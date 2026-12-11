@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import platform
 import shutil
 import subprocess
 import sys
@@ -10,8 +11,14 @@ import time
 from collections import deque
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from replay_manager import ReplayManager, clear_replay_buffer
+from replay_manager import (
+    DEFAULT_TIMEZONE,
+    ReplayManager,
+    clear_replay_buffer,
+    resolve_replay_buffer_dir,
+)
 from stream_common import (
     DEFAULT_INSTAGRAM_RTMPS_URL,
     DEFAULT_YOUTUBE_RTMP_URL,
@@ -40,10 +47,13 @@ REPLAY_BUFFER_DIR = BASE_DIR / "replay_buffer"
 CLIPS_DIR = BASE_DIR / "clips"
 
 CONFIG_DEFAULTS = {
+    "cancha_id": "A",
+    "timezone": DEFAULT_TIMEZONE,
     "source_mode": "rtsp",
     "rtsp_url": "",
     "local_video_path": "",
-    "stream_target": "youtube",
+    "stream_target": "replay_only",
+    "auto_start": True,
     "youtube_stream_key": "",
     "youtube_rtmp_url": DEFAULT_YOUTUBE_RTMP_URL,
     "instagram_stream_key": "",
@@ -55,7 +65,7 @@ CONFIG_DEFAULTS = {
     "video_mode": "copy",
     "video_encoder": "auto",
     "encode_preset": "superfast",
-    "audio_mode": "silence",
+    "audio_mode": "camera",
     "dry_run": False,
     "vf_enabled": False,
     "crop_x_pct": 0,
@@ -75,12 +85,22 @@ CONFIG_DEFAULTS = {
     "web_port": 5000,
     "replay_enabled": True,
     "replay_press_window_seconds": 1.5,
+    "replay_1x_seconds": 20,
+    "replay_2x_seconds": 40,
+    "replay_3x_seconds": 60,
+    "replay_segment_time": 4,
+    "replay_segment_wrap": 25,
+    "replay_buffer_dir": "",
+    "local_clips_retention_days": 3,
     "gdrive_enabled": True,
+    "gdrive_share_public": True,
     "rclone_path": "rclone",
     "gdrive_remote": "gdrive",
-    "gdrive_folder": "Vivoyoutube/Jugadas",
-    "gpio_button_enabled": False,
+    "gdrive_folder": "Videos Padel",
+    "gpio_button_enabled": True,
     "gpio_button_pin": 17,
+    "gpio_pull_up": True,
+    "gpio_bounce_seconds": 0.08,
 }
 
 
@@ -131,7 +151,7 @@ def load_config() -> dict:
                 EXAMPLE_CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8"
             )
         else:
-            raise FileNotFoundError("No se encontró config.json ni config.example.json")
+            save_config(dict(CONFIG_DEFAULTS))
     data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     merged = dict(CONFIG_DEFAULTS)
     merged.update(data)
@@ -280,8 +300,13 @@ def capture_preview_jpeg(cfg: dict, preview_target: str = "auto", include_logo: 
     try:
         result = subprocess.run(cmd, capture_output=True, timeout=15)
     except FileNotFoundError:
+        install_hint = (
+            "winget install Gyan.FFmpeg"
+            if sys.platform == "win32"
+            else "sudo apt install -y ffmpeg"
+        )
         raise RuntimeError(
-            f"No se encontró el ejecutable '{ffmpeg_bin}'. Instalá FFmpeg (winget install Gyan.FFmpeg) o configurá 'ffmpeg_path' en config.json."
+            f"No se encontró el ejecutable '{ffmpeg_bin}'. Instalá FFmpeg ({install_hint}) o configurá 'ffmpeg_path' en config.json."
         )
     if result.returncode != 0 or not result.stdout:
         err = result.stderr.decode("utf-8", errors="replace").strip()
@@ -295,7 +320,7 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
     rtsp_url = cfg.get("rtsp_url", "").strip()
     local_video_path = cfg.get("local_video_path", "").strip()
 
-    target = normalize_target(cfg.get("stream_target", "youtube"))
+    target = normalize_target(cfg.get("stream_target", "replay_only"))
 
     yt_key = cfg.get("youtube_stream_key", "").strip()
     yt_base = cfg.get("youtube_rtmp_url", DEFAULT_YOUTUBE_RTMP_URL).rstrip("/")
@@ -306,7 +331,7 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
     ig_target = f"{ig_base}/{ig_key}" if ig_key else None
 
     video_mode = cfg.get("video_mode", "copy")
-    audio_mode = cfg.get("audio_mode", "silence")
+    audio_mode = cfg.get("audio_mode", "camera")
     pre_filters = build_pre_filters(cfg)
 
     out_scale = cfg.get("output_scale", "original")
@@ -320,9 +345,13 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
     ig_fps = int(cfg.get("instagram_fps", 30))
     ig_rotate = normalize_rotation(cfg.get("instagram_rotate", 0))
 
+    is_arm = platform.machine().lower().startswith(("arm", "aarch64"))
     raw_encoder = str(cfg.get("video_encoder", "auto")).strip().lower() or "auto"
     if raw_encoder == "auto":
-        hw_encoder = "h264_qsv" if supports_h264_qsv(ffmpeg_bin) else "libx264"
+        if is_arm or sys.platform != "win32":
+            hw_encoder = "libx264"
+        else:
+            hw_encoder = "h264_qsv" if supports_h264_qsv(ffmpeg_bin) else "libx264"
     elif raw_encoder in ("h264_qsv", "libx264"):
         hw_encoder = raw_encoder
     else:
@@ -340,6 +369,10 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
 
     logo_path = resolve_logo_path(cfg)
     yt_encoder = "copy" if (video_mode == "copy" and not pre_filters and not logo_path) else hw_encoder
+    replay_active = bool(cfg.get("replay_enabled", True)) or target == "replay_only"
+    buffer_dir = resolve_replay_buffer_dir(BASE_DIR, cfg) if replay_active else None
+    seg_time = max(1, int(cfg.get("replay_segment_time", 4)))
+    seg_wrap = max(4, int(cfg.get("replay_segment_wrap", 25)))
 
     return build_stream_command(
         ffmpeg_bin=ffmpeg_bin,
@@ -363,7 +396,9 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
         ig_fps=ig_fps,
         ig_preset=encode_preset,
         ig_rotate=ig_rotate,
-        replay_buffer_dir=str(REPLAY_BUFFER_DIR) if bool(cfg.get("replay_enabled", True)) else None,
+        replay_buffer_dir=str(buffer_dir) if buffer_dir else None,
+        replay_segment_time=seg_time,
+        replay_segment_wrap=seg_wrap,
         logo_path=logo_path,
         logo_x_pct=float(cfg.get("logo_x_pct", 5.0)),
         logo_y_pct=float(cfg.get("logo_y_pct", 5.0)),
@@ -394,15 +429,25 @@ class StreamManager:
     def start(self) -> tuple[bool, str]:
         with self._lock:
             if self._thread and self._thread.is_alive():
-                return False, "La transmisión ya está en ejecución."
+                return False, "La captura/transmisión ya está en ejecución."
 
             cfg = load_config()
             try:
-                target = normalize_target(cfg.get("stream_target", "youtube"))
+                target = normalize_target(cfg.get("stream_target", "replay_only"))
             except ValueError as exc:
                 return False, str(exc)
 
-            if not bool(cfg.get("dry_run", False)):
+            source_mode = cfg.get("source_mode", "rtsp")
+            if source_mode == "rtsp":
+                rtsp_url = str(cfg.get("rtsp_url", "")).strip()
+                if not rtsp_url or "TU_PASSWORD" in rtsp_url:
+                    return False, "Configurá la URL RTSP de tu cámara Hikvision antes de iniciar."
+            else:
+                local_path = str(cfg.get("local_video_path", "")).strip()
+                if not local_path or not Path(local_path).is_file():
+                    return False, f"No se encontró el video local: {local_path}"
+
+            if not bool(cfg.get("dry_run", False)) and target != "replay_only":
                 yt_key = cfg.get("youtube_stream_key", "").strip()
                 ig_key = cfg.get("instagram_stream_key", "").strip()
                 if target in ("youtube", "both") and (not yt_key or "xxxx" in yt_key):
@@ -410,15 +455,30 @@ class StreamManager:
                 if target in ("instagram", "both") and (not ig_key or "xxxx" in ig_key):
                     return False, "Configurá tu instagram_stream_key en config.json o en el panel."
 
-            if bool(cfg.get("replay_enabled", True)):
-                clear_replay_buffer(REPLAY_BUFFER_DIR)
+            if bool(cfg.get("replay_enabled", True)) or target == "replay_only":
+                clear_replay_buffer(resolve_replay_buffer_dir(BASE_DIR, cfg))
             self.replay.sync_gpio_monitor()
 
             self._stop_event.clear()
             self.last_error = ""
             self._thread = threading.Thread(target=self._run_loop, daemon=True)
             self._thread.start()
-            return True, "Transmisión iniciada."
+            msg = (
+                "Buffer de jugadas iniciado (sin vivo)."
+                if target == "replay_only"
+                else "Transmisión iniciada."
+            )
+            return True, msg
+
+    def auto_start_if_enabled(self) -> None:
+        cfg = load_config()
+        if not bool(cfg.get("auto_start", True)):
+            return
+        ok, msg = self.start()
+        if ok:
+            self.logger.info("Inicio automático activo: %s", msg)
+        else:
+            self.logger.warning("Inicio automático omitido: %s", msg)
 
     def stop(self) -> tuple[bool, str]:
         self._stop_event.set()
@@ -434,18 +494,34 @@ class StreamManager:
         return True, "Transmisión detenida."
 
     def _run_loop(self) -> None:
+        force_software = False
         while not self._stop_event.is_set():
             cfg = load_config()
-            delay = int(cfg.get("reconnect_delay_seconds", 5))
-            cmd = build_ffmpeg_command(cfg)
+            if force_software and str(cfg.get("video_encoder", "auto")).strip().lower() == "auto":
+                cfg["video_encoder"] = "libx264"
+            delay = max(2, int(cfg.get("reconnect_delay_seconds", 5)))
+            try:
+                cmd = build_ffmpeg_command(cfg)
+            except Exception as exc:
+                self.last_error = str(exc)
+                self.logger.error("Error al armar comando FFmpeg: %s", exc)
+                self.status = "error"
+                break
 
-            safe_cmd = mask_secrets(
-                cmd,
-                [
-                    cfg.get("youtube_stream_key", ""),
-                    cfg.get("instagram_stream_key", ""),
-                ],
-            )
+            secrets = [
+                cfg.get("youtube_stream_key", ""),
+                cfg.get("instagram_stream_key", ""),
+            ]
+            rtsp_url = cfg.get("rtsp_url", "").strip()
+            if rtsp_url:
+                try:
+                    parsed_rtsp = urlsplit(rtsp_url)
+                    if parsed_rtsp.password:
+                        secrets.append(parsed_rtsp.password)
+                except ValueError:
+                    pass
+
+            safe_cmd = mask_secrets(cmd, secrets)
             self.logger.info("Iniciando FFmpeg: %s", safe_cmd)
             self.status = "running"
 
@@ -459,17 +535,67 @@ class StreamManager:
                     errors="replace",
                 )
 
+                ffmpeg_lines: deque[str] = deque(maxlen=25)
                 assert self._process.stdout is not None
                 for line in self._process.stdout:
                     line = line.strip()
                     if line:
-                        self.logger.warning("[ffmpeg] %s", line)
+                        safe_line = mask_secrets([line], secrets)
+                        ffmpeg_lines.append(safe_line)
+                        self.logger.warning("[ffmpeg] %s", safe_line)
 
                 code = self._process.wait()
                 if self._stop_event.is_set():
                     break
 
                 self.last_error = f"FFmpeg terminó con código {code}"
+                detail = ""
+                for candidate in ffmpeg_lines:
+                    low = candidate.lower()
+                    if any(
+                        tok in low
+                        for tok in (
+                            "server error",
+                            "publish rejected",
+                            "error opening",
+                            "error initializing",
+                            "invalid",
+                            "failed",
+                            "operation not permitted",
+                            "no such",
+                            "qsv",
+                            "d3d11va",
+                            "mfx",
+                        )
+                    ):
+                        detail = candidate
+                        break
+                if not detail and ffmpeg_lines:
+                    detail = ffmpeg_lines[-1]
+
+                if (
+                    not force_software
+                    and str(cfg.get("video_encoder", "auto")).strip().lower() == "auto"
+                    and ("h264_qsv" in cmd or "d3d11va" in cmd)
+                    and any(
+                        tok in "\n".join(ffmpeg_lines).lower()
+                        for tok in (
+                            "qsv",
+                            "d3d11va",
+                            "mfx",
+                            "hwaccel",
+                            "device creation failed",
+                            "error initializing output stream",
+                            "cannot load",
+                        )
+                    )
+                ):
+                    force_software = True
+                    self.logger.warning(
+                        "Aceleración QSV/D3D11VA falló en este equipo; reintentando con libx264 (CPU)..."
+                    )
+
+                self.last_error = f"FFmpeg terminó con código {code}: {detail}" if detail else f"FFmpeg terminó con código {code}"
                 self.logger.error("%s. Reintentando en %ds...", self.last_error, delay)
                 self.status = "reconnecting"
 

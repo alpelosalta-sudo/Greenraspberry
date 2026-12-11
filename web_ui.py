@@ -52,18 +52,19 @@ HTML_PAGE = """<!DOCTYPE html>
 <body>
   <div class="container">
     <div class="card">
-      <h1>VivoYouTube + Instagram - Cámara IP Hikvision</h1>
-      <div>Estado: <span id="status" class="badge stopped">stopped</span></div>
+      <h1>Videos Pádel + Vivo - Cámara IP Hikvision</h1>
+      <div>Estado captura: <span id="status" class="badge stopped">stopped</span> · Botón GPIO: <span id="gpioBadge" class="badge stopped">inactivo</span></div>
+      <div id="gpioDetail" style="font-size:0.82rem; color:#94a3b8; margin-top:6px;"></div>
       <div id="lastError" style="color:#fca5a5; margin-top:8px; font-size:0.9rem;"></div>
       <div class="row">
-        <button class="btn-start" onclick="control('start')">Iniciar Vivo</button>
-        <button class="btn-stop" onclick="control('stop')">Detener Vivo</button>
+        <button class="btn-start" onclick="control('start')">Iniciar Captura / Vivo</button>
+        <button class="btn-stop" onclick="control('stop')">Detener</button>
       </div>
     </div>
 
     <div class="card">
       <h2 style="margin-top:0; font-size:1.1rem;">Guardar Jugada en Google Drive</h2>
-      <div style="font-size:0.85rem; color:#94a3b8; margin-bottom:10px;">
+      <div id="replayHint" style="font-size:0.85rem; color:#94a3b8; margin-bottom:10px;">
         Apretá el botón durante el juego: <strong>1 vez = últimos 20s</strong> · <strong>2 veces = 40s</strong> · <strong>3 veces = 60s</strong>.
       </div>
       <div class="row" style="margin-top:0; align-items:center;">
@@ -74,7 +75,22 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <h2 style="margin-top:0; font-size:1.1rem;">Configuración</h2>
+      <h2 style="margin-top:0; font-size:1.1rem;">Configuración Raspberry Pi / Cancha</h2>
+      <div class="grid2">
+        <div>
+          <label>ID de Cancha (ej: A, B)</label>
+          <input id="cancha_id" type="text" placeholder="A" />
+        </div>
+        <div>
+          <label>Zona Horaria</label>
+          <input id="timezone" type="text" placeholder="America/Argentina/Salta" />
+        </div>
+      </div>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0; margin-top:10px;">
+        <input id="auto_start" type="checkbox" style="width:auto;" />
+        Iniciar captura automáticamente al encender la Raspberry Pi
+      </label>
+
       <label>Origen del Video</label>
       <select id="source_mode">
         <option value="rtsp">Cámara IP (RTSP)</option>
@@ -83,55 +99,58 @@ HTML_PAGE = """<!DOCTYPE html>
       <label>RTSP URL (Hikvision)</label>
       <input id="rtsp_url" type="text" />
       <label>Ruta del Video Local (para pruebas)</label>
-      <input id="local_video_path" type="text" placeholder="Ej: C:/Users/soyma/Desktop/Vivoyoutube/ejemplo.mp4" />
+      <input id="local_video_path" type="text" placeholder="Ej: ejemplo.mp4" />
 
       <hr style="border:0; border-top:1px solid #334155; margin:16px 0;" />
-      <label>Destino de Transmisión</label>
-      <select id="stream_target">
+      <label>Modo de Operación / Destino</label>
+      <select id="stream_target" onchange="toggleLiveFields()">
+        <option value="replay_only">Solo guardar jugadas en Drive (sin transmitir en vivo)</option>
         <option value="youtube">Solo YouTube Live</option>
         <option value="instagram">Solo Instagram Live (9:16 con bandas negras)</option>
         <option value="both">Simultáneo: YouTube + Instagram Live</option>
       </select>
 
-      <label>YouTube Stream Key</label>
-      <input id="youtube_stream_key" type="password" />
+      <div id="liveStreamSection">
+        <label>YouTube Stream Key</label>
+        <input id="youtube_stream_key" type="password" />
 
-      <label>Instagram Stream Key (Live Producer)</label>
-      <input id="instagram_stream_key" type="password" placeholder="Clave obtenida desde instagram.com -> Crear -> Video en vivo" />
-      <label>Instagram RTMPS URL</label>
-      <input id="instagram_rtmp_url" type="text" placeholder="rtmps://live-upload.instagram.com:443/rtmp" />
-      <div class="grid2">
-        <div>
-          <label>Resolución Instagram (9:16 bandas negras)</label>
-          <select id="instagram_scale">
-            <option value="720x1280">720x1280 (720p Vertical - Recomendado RPi)</option>
-            <option value="1080x1920">1080x1920 (1080p Vertical)</option>
-          </select>
-        </div>
-        <div>
-          <label>Bitrate Instagram</label>
-          <select id="instagram_bitrate">
-            <option value="2500k">2500k (Recomendado 720p)</option>
-            <option value="3500k">3500k</option>
-            <option value="4500k">4500k (Recomendado 1080p)</option>
-          </select>
-        </div>
-        <div>
-          <label>FPS Instagram</label>
-          <select id="instagram_fps">
-            <option value="30">30 fps (Recomendado)</option>
-            <option value="25">25 fps</option>
-            <option value="20">20 fps (Nativo cámara - menos CPU)</option>
-          </select>
-        </div>
-        <div>
-          <label>Girar Video para Instagram</label>
-          <select id="instagram_rotate">
-            <option value="0">0° (Sin girar)</option>
-            <option value="90">90° horario (aprovecha pantalla vertical)</option>
-            <option value="270">90° antihorario (-90°)</option>
-            <option value="180">180° (invertido)</option>
-          </select>
+        <label>Instagram Stream Key (Live Producer)</label>
+        <input id="instagram_stream_key" type="password" placeholder="Clave obtenida desde instagram.com -> Crear -> Video en vivo" />
+        <label>Instagram RTMPS URL</label>
+        <input id="instagram_rtmp_url" type="text" placeholder="rtmps://live-upload.instagram.com:443/rtmp" />
+        <div class="grid2">
+          <div>
+            <label>Resolución Instagram (9:16 bandas negras)</label>
+            <select id="instagram_scale">
+              <option value="720x1280">720x1280 (720p Vertical - Recomendado RPi)</option>
+              <option value="1080x1920">1080x1920 (1080p Vertical)</option>
+            </select>
+          </div>
+          <div>
+            <label>Bitrate Instagram</label>
+            <select id="instagram_bitrate">
+              <option value="2500k">2500k (Recomendado 720p)</option>
+              <option value="3500k">3500k</option>
+              <option value="4500k">4500k (Recomendado 1080p)</option>
+            </select>
+          </div>
+          <div>
+            <label>FPS Instagram</label>
+            <select id="instagram_fps">
+              <option value="30">30 fps (Recomendado)</option>
+              <option value="25">25 fps</option>
+              <option value="20">20 fps (Nativo cámara - menos CPU)</option>
+            </select>
+          </div>
+          <div>
+            <label>Girar Video para Instagram</label>
+            <select id="instagram_rotate">
+              <option value="0">0° (Sin girar)</option>
+              <option value="90">90° horario (aprovecha pantalla vertical)</option>
+              <option value="270">90° antihorario (-90°)</option>
+              <option value="180">180° (invertido)</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -139,15 +158,15 @@ HTML_PAGE = """<!DOCTYPE html>
         <input id="dry_run" type="checkbox" style="width:auto;" />
         Modo prueba local (no transmite a YouTube/Instagram)
       </label>
-      <label>Modo de Video (YouTube)</label>
+      <label>Modo de Video</label>
       <select id="video_mode">
-        <option value="copy">copy (Recomendado para Raspberry Pi - requiere H.264 en cámara)</option>
+        <option value="copy">copy (Recomendado Raspberry Pi - cero CPU, requiere H.264 en cámara)</option>
         <option value="reencode">reencode (Recodifica a H.264 - usa más CPU)</option>
       </select>
       <label>Modo de Audio</label>
       <select id="audio_mode">
-        <option value="silence">silence (Pista de silencio automática)</option>
         <option value="camera">camera (Audio desde la cámara IP / video local)</option>
+        <option value="silence">silence (Pista de silencio automática)</option>
       </select>
 
       <hr style="border:0; border-top:1px solid #334155; margin:16px 0;" />
@@ -284,14 +303,36 @@ HTML_PAGE = """<!DOCTYPE html>
       <div id="logoBgError" style="color:#fca5a5; font-size:0.8rem; margin-top:4px;"></div>
 
       <hr style="border:0; border-top:1px solid #334155; margin:16px 0;" />
-      <h3 style="margin:0 0 6px; font-size:1rem;">Jugadas y Google Drive (rclone)</h3>
+      <h3 style="margin:0 0 6px; font-size:1rem;">Jugadas, Botón Verde y Google Drive (rclone)</h3>
       <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0; margin-top:6px;">
         <input id="replay_enabled" type="checkbox" style="width:auto;" />
-        Activar buffer circular de jugadas (20s / 40s / 60s)
+        Activar buffer circular de jugadas
       </label>
-      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0; margin-top:6px;">
+      <div class="grid2" style="margin-top:6px;">
+        <div>
+          <label>1 pulsación (segundos)</label>
+          <input id="replay_1x_seconds" type="number" min="5" max="180" step="1" />
+        </div>
+        <div>
+          <label>2 pulsaciones (segundos)</label>
+          <input id="replay_2x_seconds" type="number" min="5" max="180" step="1" />
+        </div>
+        <div>
+          <label>3 pulsaciones (segundos)</label>
+          <input id="replay_3x_seconds" type="number" min="5" max="180" step="1" />
+        </div>
+        <div>
+          <label>Ventana multipulsación (s)</label>
+          <input id="replay_press_window_seconds" type="number" min="0.4" max="4.0" step="0.1" />
+        </div>
+      </div>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0; margin-top:10px;">
         <input id="gdrive_enabled" type="checkbox" style="width:auto;" />
         Subir automáticamente a Google Drive (vía rclone)
+      </label>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0; margin-top:6px;">
+        <input id="gdrive_share_public" type="checkbox" style="width:auto;" />
+        Compartir cada clip con enlace público automáticamente (rclone link)
       </label>
       <div class="grid2" style="margin-top:6px;">
         <div>
@@ -299,21 +340,29 @@ HTML_PAGE = """<!DOCTYPE html>
           <input id="gdrive_remote" type="text" placeholder="gdrive" />
         </div>
         <div>
-          <label>Carpeta en Google Drive</label>
-          <input id="gdrive_folder" type="text" placeholder="Vivoyoutube/Jugadas" />
+          <label>Carpeta raíz en Google Drive</label>
+          <input id="gdrive_folder" type="text" placeholder="Videos Padel" />
         </div>
         <div>
           <label>Ejecutable rclone</label>
           <input id="rclone_path" type="text" placeholder="rclone" />
         </div>
         <div>
+          <label>Retención clips locales en Pi (días)</label>
+          <input id="local_clips_retention_days" type="number" min="0" max="60" step="1" />
+        </div>
+        <div>
           <label>Pin GPIO Raspberry Pi (BCM)</label>
           <input id="gpio_button_pin" type="number" min="2" max="27" step="1" />
+        </div>
+        <div>
+          <label>Ejecutable FFmpeg</label>
+          <input id="ffmpeg_path" type="text" placeholder="ffmpeg" />
         </div>
       </div>
       <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0; margin-top:8px;">
         <input id="gpio_button_enabled" type="checkbox" style="width:auto;" />
-        Activar botón físico GPIO en Raspberry Pi (1x=20s, 2x=40s, 3x=60s)
+        Activar botón físico GPIO en Raspberry Pi (botón entre pin BCM y GND)
       </label>
 
       <div class="row">
@@ -328,13 +377,36 @@ HTML_PAGE = """<!DOCTYPE html>
   </div>
 
   <script>
+    function toggleLiveFields() {
+      const target = document.getElementById('stream_target').value;
+      document.getElementById('liveStreamSection').style.display = target === 'replay_only' ? 'none' : 'block';
+    }
+
+    function updateReplayHint() {
+      const s1 = Number(document.getElementById('replay_1x_seconds').value || 20);
+      const s2 = Number(document.getElementById('replay_2x_seconds').value || 40);
+      const s3 = Number(document.getElementById('replay_3x_seconds').value || 60);
+      const hint = document.getElementById('replayHint');
+      hint.innerHTML = '';
+      hint.appendChild(document.createTextNode('Apretá el botón durante el juego: '));
+      for (const [idx, sec] of [[1, s1], [2, s2], [3, s3]]) {
+        const strong = document.createElement('strong');
+        strong.textContent = `${idx} ${idx === 1 ? 'vez' : 'veces'} = ${sec}s`;
+        hint.appendChild(strong);
+        if (idx < 3) hint.appendChild(document.createTextNode(' · '));
+      }
+    }
+
     async function loadConfig() {
       const res = await fetch('/api/config');
       const cfg = await res.json();
+      document.getElementById('cancha_id').value = cfg.cancha_id || 'A';
+      document.getElementById('timezone').value = cfg.timezone || 'America/Argentina/Salta';
+      document.getElementById('auto_start').checked = cfg.auto_start !== false;
       document.getElementById('source_mode').value = cfg.source_mode || 'rtsp';
       document.getElementById('rtsp_url').value = cfg.rtsp_url || '';
       document.getElementById('local_video_path').value = cfg.local_video_path || '';
-      document.getElementById('stream_target').value = cfg.stream_target || 'youtube';
+      document.getElementById('stream_target').value = cfg.stream_target || 'replay_only';
       document.getElementById('youtube_stream_key').value = cfg.youtube_stream_key || '';
       document.getElementById('instagram_stream_key').value = cfg.instagram_stream_key || '';
       document.getElementById('instagram_rtmp_url').value = cfg.instagram_rtmp_url || 'rtmps://live-upload.instagram.com:443/rtmp';
@@ -344,7 +416,7 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('instagram_rotate').value = String(cfg.instagram_rotate ?? 0);
       document.getElementById('dry_run').checked = !!cfg.dry_run;
       document.getElementById('video_mode').value = cfg.video_mode || 'copy';
-      document.getElementById('audio_mode').value = cfg.audio_mode || 'silence';
+      document.getElementById('audio_mode').value = cfg.audio_mode || 'camera';
       document.getElementById('vf_enabled').checked = !!cfg.vf_enabled;
       document.getElementById('crop_x_pct').value = cfg.crop_x_pct ?? 0;
       document.getElementById('crop_y_pct').value = cfg.crop_y_pct ?? 0;
@@ -360,12 +432,21 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('logo_scale_range').value = cfg.logo_scale_pct ?? 18;
       document.getElementById('logo_rotate').value = String(cfg.logo_rotate ?? 0);
       document.getElementById('replay_enabled').checked = cfg.replay_enabled !== false;
+      document.getElementById('replay_1x_seconds').value = cfg.replay_1x_seconds ?? 20;
+      document.getElementById('replay_2x_seconds').value = cfg.replay_2x_seconds ?? 40;
+      document.getElementById('replay_3x_seconds').value = cfg.replay_3x_seconds ?? 60;
+      document.getElementById('replay_press_window_seconds').value = cfg.replay_press_window_seconds ?? 1.5;
       document.getElementById('gdrive_enabled').checked = cfg.gdrive_enabled !== false;
+      document.getElementById('gdrive_share_public').checked = cfg.gdrive_share_public !== false;
       document.getElementById('gdrive_remote').value = cfg.gdrive_remote || 'gdrive';
-      document.getElementById('gdrive_folder').value = cfg.gdrive_folder || 'Vivoyoutube/Jugadas';
+      document.getElementById('gdrive_folder').value = cfg.gdrive_folder || 'Videos Padel';
       document.getElementById('rclone_path').value = cfg.rclone_path || 'rclone';
-      document.getElementById('gpio_button_enabled').checked = !!cfg.gpio_button_enabled;
+      document.getElementById('local_clips_retention_days').value = cfg.local_clips_retention_days ?? 3;
+      document.getElementById('ffmpeg_path').value = cfg.ffmpeg_path || 'ffmpeg';
+      document.getElementById('gpio_button_enabled').checked = cfg.gpio_button_enabled !== false;
       document.getElementById('gpio_button_pin').value = cfg.gpio_button_pin ?? 17;
+      toggleLiveFields();
+      updateReplayHint();
       updatePreview();
       setLogoCanvasMode((cfg.stream_target || 'instagram') === 'youtube' ? 'youtube' : 'instagram');
       loadLogoImage();
@@ -711,6 +792,9 @@ HTML_PAGE = """<!DOCTYPE html>
 
     async function saveConfig(silent = false) {
       const payload = {
+        cancha_id: document.getElementById('cancha_id').value.trim() || 'A',
+        timezone: document.getElementById('timezone').value.trim() || 'America/Argentina/Salta',
+        auto_start: document.getElementById('auto_start').checked,
         source_mode: document.getElementById('source_mode').value,
         rtsp_url: document.getElementById('rtsp_url').value,
         local_video_path: document.getElementById('local_video_path').value,
@@ -739,10 +823,17 @@ HTML_PAGE = """<!DOCTYPE html>
         logo_scale_pct: Number(document.getElementById('logo_scale_pct').value || 18),
         logo_rotate: Number(document.getElementById('logo_rotate').value || 0),
         replay_enabled: document.getElementById('replay_enabled').checked,
+        replay_1x_seconds: Number(document.getElementById('replay_1x_seconds').value || 20),
+        replay_2x_seconds: Number(document.getElementById('replay_2x_seconds').value || 40),
+        replay_3x_seconds: Number(document.getElementById('replay_3x_seconds').value || 60),
+        replay_press_window_seconds: Number(document.getElementById('replay_press_window_seconds').value || 1.5),
         gdrive_enabled: document.getElementById('gdrive_enabled').checked,
+        gdrive_share_public: document.getElementById('gdrive_share_public').checked,
         gdrive_remote: document.getElementById('gdrive_remote').value,
         gdrive_folder: document.getElementById('gdrive_folder').value,
         rclone_path: document.getElementById('rclone_path').value,
+        local_clips_retention_days: Number(document.getElementById('local_clips_retention_days').value ?? 3),
+        ffmpeg_path: document.getElementById('ffmpeg_path').value.trim() || 'ffmpeg',
         gpio_button_enabled: document.getElementById('gpio_button_enabled').checked,
         gpio_button_pin: Number(document.getElementById('gpio_button_pin').value || 17)
       };
@@ -752,6 +843,7 @@ HTML_PAGE = """<!DOCTYPE html>
         body: JSON.stringify(payload)
       });
       const data = await res.json();
+      updateReplayHint();
       if (!silent) alert(data.message || 'Guardado');
     }
 
@@ -788,6 +880,10 @@ HTML_PAGE = """<!DOCTYPE html>
 
     function renderReplay(replay) {
       if (!replay) return;
+      const gpioBadge = document.getElementById('gpioBadge');
+      gpioBadge.textContent = replay.gpio_active ? 'activo' : 'inactivo';
+      gpioBadge.className = 'badge ' + (replay.gpio_active ? 'running' : 'stopped');
+      document.getElementById('gpioDetail').textContent = replay.gpio_detail ? `GPIO: ${replay.gpio_detail}` : '';
       if (replay.state && replay.state.message) {
         document.getElementById('replayStatusText').textContent = replay.state.message;
       }
@@ -918,13 +1014,16 @@ class Handler(BaseHTTPRequestHandler):
             updates = json.loads(raw)
             cfg = load_config()
             for key in (
+                "cancha_id", "timezone", "auto_start",
                 "source_mode", "rtsp_url", "local_video_path", "stream_target",
                 "youtube_stream_key", "instagram_stream_key", "instagram_rtmp_url",
                 "instagram_scale", "instagram_bitrate", "instagram_fps", "instagram_rotate",
                 "dry_run", "video_mode", "audio_mode", "vf_enabled", "crop_x_pct",
                 "crop_y_pct", "crop_w_pct", "crop_h_pct", "lens_k1", "output_scale",
                 "logo_enabled", "logo_path", "logo_x_pct", "logo_y_pct", "logo_scale_pct", "logo_rotate",
-                "replay_enabled", "gdrive_enabled", "gdrive_remote", "gdrive_folder",
+                "replay_enabled", "replay_1x_seconds", "replay_2x_seconds", "replay_3x_seconds",
+                "replay_press_window_seconds", "local_clips_retention_days", "ffmpeg_path",
+                "gdrive_enabled", "gdrive_share_public", "gdrive_remote", "gdrive_folder",
                 "rclone_path", "gpio_button_enabled", "gpio_button_pin"
             ):
                 if key in updates:
@@ -943,6 +1042,7 @@ if __name__ == "__main__":
     cfg = load_config()
     port = int(cfg.get("web_port", 5000))
     manager.replay.sync_gpio_monitor()
+    manager.auto_start_if_enabled()
     print(f"Panel web disponible en http://localhost:{port}")
     if getattr(sys, "frozen", False):
         threading.Timer(0.8, webbrowser.open, args=(f"http://localhost:{port}",)).start()
@@ -950,6 +1050,6 @@ if __name__ == "__main__":
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        manager.replay.stop_gpio_monitor()
+        manager.replay.stop_background_workers()
         manager.stop()
         server.server_close()

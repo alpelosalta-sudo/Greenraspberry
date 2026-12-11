@@ -1,0 +1,706 @@
+<script>
+(function () {
+  var BOOT = window.PORTAL_BOOT || {};
+  var datos = BOOT.datos || {};
+  var reglas = datos.reglas || {
+    horaApertura: 8,
+    horaCierre: 2,
+    horaFinDia: 26,
+    cruzaMedianoche: true,
+    maxHorasRango: 4,
+    retencionDias: 30,
+    terminosVersion: '1.0'
+  };
+  var defaults = datos.defaults || {};
+
+  var estado = {
+    paso: 1,
+    sessionId: '',
+    sessionToken: '',
+    clips: [],
+    seleccionados: {},
+    buscando: false,
+    enviando: false,
+    usuarioIg: '',
+    clientKey: 'cli_' + Math.random().toString(36).slice(2, 10)
+  };
+
+  var el = {
+    clubLogo: document.getElementById('clubLogo'),
+    clubNombre: document.getElementById('clubNombre'),
+    stepperTexto: document.getElementById('stepperTexto'),
+    stepperFill: document.getElementById('stepperFill'),
+    errorGlobal: document.getElementById('errorGlobal'),
+
+    vistaPaso1: document.getElementById('vistaPaso1'),
+    vistaPaso2: document.getElementById('vistaPaso2'),
+    formBusqueda: document.getElementById('formBusqueda'),
+
+    usuarioIg: document.getElementById('usuarioIg'),
+    igPreview: document.getElementById('igPreview'),
+    igError: document.getElementById('igError'),
+    canchaSelect: document.getElementById('canchaSelect'),
+    canchaError: document.getElementById('canchaError'),
+    fechaInput: document.getElementById('fechaInput'),
+    fechaError: document.getElementById('fechaError'),
+    desdeSelect: document.getElementById('desdeSelect'),
+    hastaSelect: document.getElementById('hastaSelect'),
+    rangoError: document.getElementById('rangoError'),
+    maxHorasLabel: document.getElementById('maxHorasLabel'),
+    aceptaTerminos: document.getElementById('aceptaTerminos'),
+    terminosError: document.getElementById('terminosError'),
+    campoExtra: document.getElementById('campoExtra'),
+    btnContinuar: document.getElementById('btnContinuar'),
+
+    btnVolver: document.getElementById('btnVolver'),
+    resumenBusqueda: document.getElementById('resumenBusqueda'),
+    alertaPublicacionOk: document.getElementById('alertaPublicacionOk'),
+    alertaPaso2Error: document.getElementById('alertaPaso2Error'),
+    bloqueIgFaltante: document.getElementById('bloqueIgFaltante'),
+    usuarioIgPaso2: document.getElementById('usuarioIgPaso2'),
+    igPaso2Preview: document.getElementById('igPaso2Preview'),
+    igPaso2Error: document.getElementById('igPaso2Error'),
+    sinResultados: document.getElementById('sinResultados'),
+    listaClips: document.getElementById('listaClips'),
+    barraPublicar: document.getElementById('barraPublicar'),
+    btnEnviarPublicacion: document.getElementById('btnEnviarPublicacion')
+  };
+
+  function pad2(n) {
+    var x = Math.floor(Number(n) || 0);
+    return (x < 10 ? '0' : '') + String(x);
+  }
+
+  function formatearHora(horaExtendida, incluirDiaSig) {
+    var h = Number(horaExtendida);
+    var reloj = ((h % 24) + 24) % 24;
+    var base = pad2(reloj) + ':00';
+    if (h >= 24 && incluirDiaSig !== false) {
+      return base + ' (del día siguiente)';
+    }
+    return base;
+  }
+
+  function validarInstagramLocal(entrada, requerido) {
+    var raw = String(entrada || '').trim();
+    if (!raw) {
+      if (requerido) {
+        return {
+          valido: false,
+          vacio: true,
+          usuario: '',
+          error: 'Ingresá tu usuario de Instagram para poder etiquetarte.'
+        };
+      }
+      return { valido: true, vacio: true, usuario: '', error: '' };
+    }
+
+    var candidato = raw;
+    var rutasReservadas = {
+      p: true, reel: true, reels: true, tv: true, explore: true,
+      accounts: true, direct: true, stories: true, share: true
+    };
+    var urlMatch = /^(?:https?:\/\/)?(?:www\.)?(?:m\.)?instagram\.com\/([^?#]+)/i.exec(candidato);
+    if (urlMatch) {
+      var partes = urlMatch[1].split('/').filter(Boolean);
+      if (!partes.length) {
+        return {
+          valido: false,
+          vacio: false,
+          usuario: '',
+          error: 'Ese enlace no incluye usuario. Escribí tu usuario (ej: juan.perez_10).'
+        };
+      }
+      var p0 = partes[0].toLowerCase();
+      if (rutasReservadas[p0]) {
+        if (p0 === 'stories' && partes.length >= 2) {
+          candidato = partes[1];
+        } else {
+          return {
+            valido: false,
+            vacio: false,
+            usuario: '',
+            error: 'Pegaste un enlace de publicación, no de tu perfil. Escribí tu usuario (ej: juan.perez_10).'
+          };
+        }
+      } else {
+        candidato = partes[0];
+      }
+    } else if (/^https?:\/\//i.test(candidato) || candidato.indexOf('/') !== -1) {
+      return {
+        valido: false,
+        vacio: false,
+        usuario: '',
+        error: 'Ese usuario no parece válido. Usá solo letras, números, puntos y guiones bajos (ej: juan.perez_10).'
+      };
+    }
+
+    while (candidato.charAt(0) === '@') {
+      candidato = candidato.slice(1);
+    }
+    candidato = candidato.trim().toLowerCase();
+
+    if (!candidato || candidato.length > 30 || !/^[a-z0-9._]+$/.test(candidato)) {
+      return {
+        valido: false,
+        vacio: false,
+        usuario: '',
+        error: 'Ese usuario no parece válido. Usá solo letras, números, puntos y guiones bajos (ej: juan.perez_10).'
+      };
+    }
+    if (candidato.charAt(0) === '.' || candidato.charAt(candidato.length - 1) === '.' || candidato.indexOf('..') !== -1) {
+      return {
+        valido: false,
+        vacio: false,
+        usuario: '',
+        error: 'Ese usuario no parece válido. No puede empezar ni terminar con punto, ni tener dos puntos seguidos.'
+      };
+    }
+    return { valido: true, vacio: false, usuario: candidato, error: '' };
+  }
+
+  function mostrarErrorCampo(errorEl, inputEl, mensaje) {
+    if (mensaje) {
+      errorEl.textContent = mensaje;
+      errorEl.classList.remove('hidden');
+      if (inputEl) inputEl.classList.add('is-invalid');
+    } else {
+      errorEl.textContent = '';
+      errorEl.classList.add('hidden');
+      if (inputEl) inputEl.classList.remove('is-invalid');
+    }
+  }
+
+  function horaSaltaActualMs() {
+    // Hora actual del navegador para validar tope +1h coherente con el servidor
+    return Date.now();
+  }
+
+  function fechaHoraSaltaMs(fechaStr, horaExt) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fechaStr || '');
+    if (!m) return NaN;
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(horaExt), 0, 0) + (3 * 3600000);
+  }
+
+  function poblarOpcionesDesde(seleccionPreferida) {
+    el.desdeSelect.replaceChildren();
+    for (var h = reglas.horaApertura; h < reglas.horaFinDia; h++) {
+      var opt = document.createElement('option');
+      opt.value = String(h);
+      opt.textContent = formatearHora(h, h >= 24);
+      el.desdeSelect.appendChild(opt);
+    }
+    if (seleccionPreferida !== undefined) {
+      el.desdeSelect.value = String(seleccionPreferida);
+    }
+    poblarOpcionesHasta(defaults.hastaDefault);
+  }
+
+  function poblarOpcionesHasta(preferida) {
+    var desde = parseInt(el.desdeSelect.value, 10);
+    var prev = preferida !== undefined ? Number(preferida) : parseInt(el.hastaSelect.value, 10);
+    el.hastaSelect.replaceChildren();
+
+    var minHasta = desde + 1;
+    var maxHasta = Math.min(reglas.horaFinDia, desde + reglas.maxHorasRango);
+    for (var h = minHasta; h <= maxHasta; h++) {
+      var opt = document.createElement('option');
+      opt.value = String(h);
+      opt.textContent = formatearHora(h, h >= 24);
+      el.hastaSelect.appendChild(opt);
+    }
+    if (!isNaN(prev) && prev >= minHasta && prev <= maxHasta) {
+      el.hastaSelect.value = String(prev);
+    } else {
+      el.hastaSelect.value = String(minHasta);
+    }
+  }
+
+  function validarFormularioPaso1(mostrarErrores) {
+    var todoValido = true;
+
+    // 1. Instagram (opcional)
+    var igRes = validarInstagramLocal(el.usuarioIg.value, false);
+    if (igRes.valido && !igRes.vacio) {
+      el.igPreview.textContent = 'Te vamos a etiquetar como @' + igRes.usuario;
+      el.igPreview.classList.remove('hidden');
+      mostrarErrorCampo(el.igError, el.usuarioIg, '');
+    } else if (igRes.valido) {
+      el.igPreview.classList.add('hidden');
+      mostrarErrorCampo(el.igError, el.usuarioIg, '');
+    } else {
+      el.igPreview.classList.add('hidden');
+      todoValido = false;
+      mostrarErrorCampo(el.igError, el.usuarioIg, mostrarErrores ? igRes.error : '');
+    }
+
+    // 2. Cancha
+    var canchaId = el.canchaSelect.value;
+    if (!canchaId) {
+      todoValido = false;
+      mostrarErrorCampo(el.canchaError, el.canchaSelect, mostrarErrores ? 'Elegí la cancha donde jugaste.' : '');
+    } else {
+      mostrarErrorCampo(el.canchaError, el.canchaSelect, '');
+    }
+
+    // 3. Fecha
+    var fechaVal = el.fechaInput.value;
+    var msgFecha = '';
+    if (!fechaVal) {
+      msgFecha = 'Elegí la fecha del partido.';
+    } else if (defaults.hoySalta && fechaVal > defaults.hoySalta) {
+      msgFecha = 'No podés buscar en fechas futuras.';
+    } else if (defaults.fechaMinSalta && fechaVal < defaults.fechaMinSalta) {
+      msgFecha = 'Solo guardamos videos de los últimos ' + reglas.retencionDias + ' días.';
+    }
+    if (msgFecha) {
+      todoValido = false;
+      mostrarErrorCampo(el.fechaError, el.fechaInput, mostrarErrores ? msgFecha : '');
+    } else {
+      mostrarErrorCampo(el.fechaError, el.fechaInput, '');
+    }
+
+    // 4. Rango horario
+    var desde = parseInt(el.desdeSelect.value, 10);
+    var hasta = parseInt(el.hastaSelect.value, 10);
+    var msgRango = '';
+    if (isNaN(desde) || isNaN(hasta)) {
+      msgRango = 'Elegí el rango horario.';
+    } else if (hasta <= desde) {
+      msgRango = 'La hora "Hasta" tiene que ser posterior a "Desde".';
+    } else if ((hasta - desde) > reglas.maxHorasRango) {
+      msgRango = 'Podés buscar hasta ' + reglas.maxHorasRango + ' horas por vez.';
+    } else if (fechaVal) {
+      var finMs = fechaHoraSaltaMs(fechaVal, hasta);
+      if (!isNaN(finMs) && finMs > (horaSaltaActualMs() + 3600000)) {
+        msgRango = 'Ese horario todavía no ocurrió. Elegí un rango anterior.';
+      }
+    }
+    if (msgRango) {
+      todoValido = false;
+      mostrarErrorCampo(el.rangoError, el.hastaSelect, mostrarErrores ? msgRango : '');
+    } else {
+      mostrarErrorCampo(el.rangoError, el.hastaSelect, '');
+    }
+
+    // 5. Términos
+    if (!el.aceptaTerminos.checked) {
+      todoValido = false;
+      mostrarErrorCampo(
+        el.terminosError,
+        null,
+        mostrarErrores ? 'Tenés que aceptar los Términos y Condiciones para continuar.' : ''
+      );
+    } else {
+      mostrarErrorCampo(el.terminosError, null, '');
+    }
+
+    el.btnContinuar.disabled = !todoValido || estado.buscando;
+    return todoValido;
+  }
+
+  function cambiarVista(paso, empujarHistorial) {
+    estado.paso = paso;
+    if (paso === 1) {
+      el.vistaPaso1.classList.remove('hidden');
+      el.vistaPaso2.classList.add('hidden');
+      el.barraPublicar.classList.add('hidden');
+      el.stepperTexto.textContent = 'Paso 1 de 2 · Tus datos';
+      el.stepperFill.style.width = '50%';
+    } else {
+      el.vistaPaso1.classList.add('hidden');
+      el.vistaPaso2.classList.remove('hidden');
+      el.barraPublicar.classList.toggle('hidden', estado.clips.length === 0);
+      el.stepperTexto.textContent = 'Paso 2 de 2 · Tus videos';
+      el.stepperFill.style.width = '100%';
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    if (empujarHistorial && window.history && window.history.pushState) {
+      window.history.pushState({ paso: paso }, '');
+    }
+  }
+
+  function actualizarBarraPublicacion() {
+    var ids = Object.keys(estado.seleccionados).filter(function (id) {
+      return Boolean(estado.seleccionados[id]);
+    });
+    var cantidad = ids.length;
+    el.btnEnviarPublicacion.textContent = estado.enviando
+      ? 'Enviando pedido...'
+      : ('Enviar pedido de publicación (' + cantidad + ')');
+
+    var necesitaIgInline = cantidad > 0 && !estado.usuarioIg;
+    el.bloqueIgFaltante.classList.toggle('hidden', !necesitaIgInline);
+
+    var igPaso2Ok = true;
+    if (necesitaIgInline) {
+      var res2 = validarInstagramLocal(el.usuarioIgPaso2.value, true);
+      if (res2.valido) {
+        el.igPaso2Preview.textContent = 'Te vamos a etiquetar como @' + res2.usuario;
+        el.igPaso2Preview.classList.remove('hidden');
+        mostrarErrorCampo(el.igPaso2Error, el.usuarioIgPaso2, '');
+      } else {
+        el.igPaso2Preview.classList.add('hidden');
+        igPaso2Ok = false;
+        if (String(el.usuarioIgPaso2.value || '').trim()) {
+          mostrarErrorCampo(el.igPaso2Error, el.usuarioIgPaso2, res2.error);
+        } else {
+          mostrarErrorCampo(el.igPaso2Error, el.usuarioIgPaso2, '');
+        }
+      }
+    } else {
+      el.igPaso2Preview.classList.add('hidden');
+      mostrarErrorCampo(el.igPaso2Error, el.usuarioIgPaso2, '');
+    }
+
+    el.btnEnviarPublicacion.disabled = estado.enviando || cantidad === 0 || (necesitaIgInline && !igPaso2Ok);
+  }
+
+  function crearTarjetaClip(clip) {
+    var card = document.createElement('article');
+    card.className = 'clip-card';
+
+    var header = document.createElement('div');
+    header.className = 'clip-header';
+    var timeEl = document.createElement('span');
+    timeEl.className = 'clip-time';
+    timeEl.textContent = clip.hora;
+    var numEl = document.createElement('span');
+    numEl.className = 'clip-num';
+    numEl.textContent = 'Clip #' + clip.numero;
+    header.appendChild(timeEl);
+    header.appendChild(numEl);
+    card.appendChild(header);
+
+    var media = document.createElement('div');
+    media.className = 'clip-media';
+    var thumbBtn = document.createElement('button');
+    thumbBtn.type = 'button';
+    thumbBtn.className = 'clip-thumb-btn';
+    thumbBtn.setAttribute('aria-label', 'Reproducir video de las ' + clip.hora);
+
+    var img = document.createElement('img');
+    img.className = 'clip-thumb-img';
+    img.alt = 'Miniatura clip ' + clip.hora;
+    img.loading = 'lazy';
+    img.src = clip.miniaturaUrl;
+    img.onerror = function () {
+      img.style.display = 'none';
+    };
+
+    var overlay = document.createElement('div');
+    overlay.className = 'clip-play-overlay';
+    var circle = document.createElement('span');
+    circle.className = 'clip-play-circle';
+    circle.textContent = '▶';
+    var playTxt = document.createElement('span');
+    playTxt.textContent = 'Tocá para ver';
+    overlay.appendChild(circle);
+    overlay.appendChild(playTxt);
+
+    thumbBtn.appendChild(img);
+    thumbBtn.appendChild(overlay);
+    thumbBtn.addEventListener('click', function () {
+      var iframe = document.createElement('iframe');
+      iframe.className = 'clip-iframe';
+      iframe.src = clip.previewUrl;
+      iframe.allow = 'autoplay; fullscreen';
+      iframe.setAttribute('allowfullscreen', 'true');
+      iframe.title = 'Reproductor clip ' + clip.hora;
+      media.replaceChildren(iframe);
+    });
+    media.appendChild(thumbBtn);
+    card.appendChild(media);
+
+    var actions = document.createElement('div');
+    actions.className = 'clip-actions';
+
+    var dlLink = document.createElement('a');
+    dlLink.className = 'btn btn-download';
+    dlLink.href = clip.descargaUrl;
+    dlLink.target = '_blank';
+    dlLink.rel = 'noopener noreferrer';
+    dlLink.textContent = 'Descargar video';
+    actions.appendChild(dlLink);
+
+    var checkWrap = document.createElement('div');
+    var label = document.createElement('label');
+    label.className = 'check-row';
+    var cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = Boolean(estado.seleccionados[clip.id]);
+    cb.addEventListener('change', function () {
+      if (cb.checked) {
+        estado.seleccionados[clip.id] = true;
+      } else {
+        delete estado.seleccionados[clip.id];
+      }
+      actualizarBarraPublicacion();
+    });
+    var span = document.createElement('span');
+    span.className = 'check-text';
+    span.textContent = 'Quiero que el club publique este video y me etiquete';
+    label.appendChild(cb);
+    label.appendChild(span);
+
+    var hint = document.createElement('p');
+    hint.className = 'clip-check-hint';
+    hint.textContent = 'Al tildarla le pedís al club que suba este video a sus redes y te etiquete en Instagram.';
+
+    checkWrap.appendChild(label);
+    checkWrap.appendChild(hint);
+    actions.appendChild(checkWrap);
+
+    card.appendChild(actions);
+    return card;
+  }
+
+  function renderizarResultados(res) {
+    estado.sessionId = res.sessionId;
+    estado.sessionToken = res.sessionToken;
+    estado.usuarioIg = res.usuarioIg || '';
+    estado.clips = res.clips || [];
+    estado.seleccionados = {};
+
+    el.alertaPublicacionOk.classList.add('hidden');
+    el.alertaPaso2Error.classList.add('hidden');
+    el.usuarioIgPaso2.value = '';
+    el.resumenBusqueda.textContent = res.cancha.nombre + ' · ' + res.fecha + ' · ' + res.rangoTexto;
+
+    el.listaClips.replaceChildren();
+    if (estado.clips.length === 0) {
+      el.sinResultados.classList.remove('hidden');
+      actualizarBarraPublicacion();
+      return;
+    }
+
+    el.sinResultados.classList.add('hidden');
+    var grupos = [];
+    var porOrden = {};
+    for (var i = 0; i < estado.clips.length; i++) {
+      var clip = estado.clips[i];
+      var key = String(clip.turnoOrden);
+      if (!porOrden[key]) {
+        porOrden[key] = {
+          orden: clip.turnoOrden,
+          etiqueta: clip.turnoEtiqueta,
+          items: []
+        };
+        grupos.push(porOrden[key]);
+      }
+      porOrden[key].items.push(clip);
+    }
+
+    grupos.sort(function (a, b) { return a.orden - b.orden; });
+
+    for (var g = 0; g < grupos.length; g++) {
+      var grp = grupos[g];
+      var sec = document.createElement('div');
+      sec.className = 'turn-group';
+
+      var h3 = document.createElement('h3');
+      h3.className = 'turn-heading';
+      var tituloSpan = document.createElement('span');
+      tituloSpan.textContent = grp.etiqueta;
+      var cantSpan = document.createElement('span');
+      cantSpan.textContent = grp.items.length + (grp.items.length === 1 ? ' video' : ' videos');
+      h3.appendChild(tituloSpan);
+      h3.appendChild(cantSpan);
+      sec.appendChild(h3);
+
+      for (var k = 0; k < grp.items.length; k++) {
+        sec.appendChild(crearTarjetaClip(grp.items[k]));
+      }
+      el.listaClips.appendChild(sec);
+    }
+
+    actualizarBarraPublicacion();
+  }
+
+  function inicializar() {
+    if (BOOT.errorInicial) {
+      el.errorGlobal.textContent = BOOT.errorInicial;
+      el.errorGlobal.classList.remove('hidden');
+      return;
+    }
+
+    if (datos.club) {
+      el.clubNombre.textContent = datos.club.nombre || 'Portal de Videos de Pádel';
+      if (datos.club.logoUrl) {
+        el.clubLogo.src = datos.club.logoUrl;
+        el.clubLogo.classList.remove('hidden');
+        el.clubLogo.onerror = function () { el.clubLogo.classList.add('hidden'); };
+      }
+    }
+
+    el.maxHorasLabel.textContent = String(reglas.maxHorasRango);
+
+    el.canchaSelect.replaceChildren();
+    var canchas = datos.canchas || [];
+    if (canchas.length === 0) {
+      var optEmpty = document.createElement('option');
+      optEmpty.value = '';
+      optEmpty.textContent = 'No hay canchas activas';
+      el.canchaSelect.appendChild(optEmpty);
+    } else {
+      if (!datos.canchaPreseleccionada) {
+        var optPlaceholder = document.createElement('option');
+        optPlaceholder.value = '';
+        optPlaceholder.textContent = 'Elegí una cancha...';
+        el.canchaSelect.appendChild(optPlaceholder);
+      }
+      for (var i = 0; i < canchas.length; i++) {
+        var opt = document.createElement('option');
+        opt.value = canchas[i].id;
+        opt.textContent = canchas[i].nombre;
+        el.canchaSelect.appendChild(opt);
+      }
+      if (datos.canchaPreseleccionada) {
+        el.canchaSelect.value = datos.canchaPreseleccionada;
+      }
+    }
+
+    if (defaults.fechaMinSalta) el.fechaInput.min = defaults.fechaMinSalta;
+    if (defaults.hoySalta) el.fechaInput.max = defaults.hoySalta;
+    if (defaults.fechaDefault) el.fechaInput.value = defaults.fechaDefault;
+
+    poblarOpcionesDesde(defaults.desdeDefault);
+    validarFormularioPaso1(false);
+
+    if (window.history && window.history.replaceState) {
+      window.history.replaceState({ paso: 1 }, '');
+    }
+  }
+
+  // Eventos del Paso 1
+  el.usuarioIg.addEventListener('input', function () { validarFormularioPaso1(true); });
+  el.canchaSelect.addEventListener('change', function () { validarFormularioPaso1(true); });
+  el.fechaInput.addEventListener('change', function () { validarFormularioPaso1(true); });
+  el.desdeSelect.addEventListener('change', function () {
+    poblarOpcionesHasta();
+    validarFormularioPaso1(true);
+  });
+  el.hastaSelect.addEventListener('change', function () { validarFormularioPaso1(true); });
+  el.aceptaTerminos.addEventListener('change', function () { validarFormularioPaso1(true); });
+
+  el.formBusqueda.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (!validarFormularioPaso1(true) || estado.buscando) return;
+
+    estado.buscando = true;
+    el.errorGlobal.classList.add('hidden');
+    el.btnContinuar.disabled = true;
+    el.btnContinuar.textContent = 'Buscando tus videos…';
+
+    var payload = {
+      usuarioIg: el.usuarioIg.value,
+      canchaId: el.canchaSelect.value,
+      fecha: el.fechaInput.value,
+      desde: parseInt(el.desdeSelect.value, 10),
+      hasta: parseInt(el.hastaSelect.value, 10),
+      aceptaTerminos: el.aceptaTerminos.checked,
+      terminosVersion: reglas.terminosVersion,
+      honeypot: el.campoExtra.value,
+      clientKey: estado.clientKey,
+      userAgent: navigator.userAgent || ''
+    };
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        estado.buscando = false;
+        el.btnContinuar.textContent = 'Continuar';
+        validarFormularioPaso1(false);
+
+        if (!res || !res.ok) {
+          el.errorGlobal.textContent = (res && res.error) || 'No pudimos buscar tus videos. Intentá de nuevo.';
+          el.errorGlobal.classList.remove('hidden');
+          return;
+        }
+        renderizarResultados(res);
+        cambiarVista(2, true);
+      })
+      .withFailureHandler(function () {
+        estado.buscando = false;
+        el.btnContinuar.textContent = 'Continuar';
+        validarFormularioPaso1(false);
+        el.errorGlobal.textContent = 'Hubo un problema de conexión. Revisá tu señal e intentá de nuevo.';
+        el.errorGlobal.classList.remove('hidden');
+      })
+      .buscarVideos(payload);
+  });
+
+  // Eventos del Paso 2
+  el.btnVolver.addEventListener('click', function () {
+    if (window.history && window.history.state && window.history.state.paso === 2) {
+      window.history.back();
+    } else {
+      cambiarVista(1, false);
+    }
+  });
+
+  window.addEventListener('popstate', function (ev) {
+    if (estado.paso === 2 && (!ev.state || ev.state.paso === 1)) {
+      cambiarVista(1, false);
+    }
+  });
+
+  el.usuarioIgPaso2.addEventListener('input', actualizarBarraPublicacion);
+
+  el.btnEnviarPublicacion.addEventListener('click', function () {
+    if (estado.enviando) return;
+    var clipIds = Object.keys(estado.seleccionados).filter(function (id) {
+      return Boolean(estado.seleccionados[id]);
+    });
+    if (clipIds.length === 0) return;
+
+    var igAEnviar = estado.usuarioIg || el.usuarioIgPaso2.value;
+    var valIg = validarInstagramLocal(igAEnviar, true);
+    if (!valIg.valido) {
+      mostrarErrorCampo(el.igPaso2Error, el.usuarioIgPaso2, valIg.error);
+      el.usuarioIgPaso2.focus();
+      return;
+    }
+
+    estado.enviando = true;
+    el.alertaPaso2Error.classList.add('hidden');
+    actualizarBarraPublicacion();
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        estado.enviando = false;
+        if (!res || !res.ok) {
+          actualizarBarraPublicacion();
+          el.alertaPaso2Error.textContent = (res && res.error) || 'No pudimos enviar tu pedido.';
+          el.alertaPaso2Error.classList.remove('hidden');
+          return;
+        }
+        estado.usuarioIg = res.usuarioIg;
+        el.usuarioIg.value = '@' + res.usuarioIg;
+        el.alertaPublicacionOk.textContent = res.mensaje;
+        el.alertaPublicacionOk.classList.remove('hidden');
+        estado.seleccionados = {};
+        var checks = el.listaClips.querySelectorAll('input[type="checkbox"]');
+        for (var i = 0; i < checks.length; i++) {
+          checks[i].checked = false;
+        }
+        actualizarBarraPublicacion();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      })
+      .withFailureHandler(function () {
+        estado.enviando = false;
+        actualizarBarraPublicacion();
+        el.alertaPaso2Error.textContent = 'Error de conexión al enviar el pedido. Intentá nuevamente.';
+        el.alertaPaso2Error.classList.remove('hidden');
+      })
+      .solicitarPublicacion({
+        sessionId: estado.sessionId,
+        sessionToken: estado.sessionToken,
+        usuarioIg: valIg.usuario,
+        clipIds: clipIds,
+        honeypot: el.campoExtra.value
+      });
+  });
+
+  inicializar();
+})();
+</script>

@@ -9,7 +9,7 @@ import sys
 
 DEFAULT_YOUTUBE_RTMP_URL = "rtmp://a.rtmp.youtube.com/live2"
 DEFAULT_INSTAGRAM_RTMPS_URL = "rtmps://live-upload.instagram.com:443/rtmp"
-VALID_TARGETS = ("youtube", "instagram", "both")
+VALID_TARGETS = ("replay_only", "youtube", "instagram", "both")
 VALID_ROTATIONS = (0, 90, 180, 270)
 COPY_SETTS_BSF = (
     r"setts=pts=if(eq(PTS\,NOPTS)\,if(eq(DTS\,NOPTS)\,0\,DTS)\,PTS):"
@@ -129,10 +129,27 @@ def supports_hwaccel_d3d11va(ffmpeg_bin: str = "ffmpeg") -> bool:
 
 def normalize_target(target: str | None) -> str:
     """Validate and normalize the stream destination."""
-    value = (target or "youtube").strip().lower()
+    value = (target or "replay_only").strip().lower()
     if value not in VALID_TARGETS:
         raise ValueError(f"Destino inválido '{target}'. Usá: {', '.join(VALID_TARGETS)}.")
     return value
+
+
+@lru_cache(maxsize=8)
+def supports_bsf_setts(ffmpeg_bin: str = "ffmpeg") -> bool:
+    """Return True if ffmpeg supports the setts bitstream filter."""
+    try:
+        result = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-bsfs"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode != 0:
+            return True
+        return any("setts" in line.split() for line in (result.stdout or "").splitlines())
+    except Exception:
+        return True
 
 
 def normalize_rotation(rotate: int | str | None) -> int:
@@ -360,23 +377,33 @@ def _append_replay_segment_output(
     duration: int | None,
     segment_time: int,
     segment_wrap: int,
+    ffmpeg_bin: str = "ffmpeg",
+    video_map: str = "0:v:0",
+    video_encoder: str = "copy",
+    video_bitrate: str = "2500k",
+    video_fps: int = 25,
+    video_preset: str = "superfast",
+    filter_chain: list[str] | None = None,
 ) -> None:
-    """Append a zero-CPU video-copy circular MPEG-TS segmenter output if enabled."""
+    """Append a circular MPEG-TS segmenter output (zero-CPU copy by default)."""
     if not replay_buffer_dir:
         return
     buf_path = Path(replay_buffer_dir)
     buf_path.mkdir(parents=True, exist_ok=True)
     pattern = str(buf_path / "seg_%03d.ts")
 
-    cmd.extend([
-        "-map",
-        "0:v:0",
-        "-c:v",
-        "copy",
-        "-bsf:v",
-        COPY_SETTS_BSF,
-    ])
-    cmd.extend(build_audio_output_args(audio_mode, channels=2))
+    cmd.extend(["-map", video_map])
+    if filter_chain and video_map == "0:v:0":
+        cmd.extend(["-vf", ",".join(filter_chain)])
+
+    if video_encoder == "copy":
+        cmd.extend(["-c:v", "copy"])
+        if supports_bsf_setts(ffmpeg_bin):
+            cmd.extend(["-bsf:v", COPY_SETTS_BSF])
+    else:
+        cmd.extend(build_video_encode_args(video_encoder, video_bitrate, video_fps, preset=video_preset))
+
+    cmd.extend(build_audio_output_args(audio_mode, channels=2, reset_pts=(video_encoder != "copy")))
     cmd.extend(["-avoid_negative_ts", "make_zero"])
     if duration is not None:
         cmd.extend(["-t", str(duration)])
@@ -420,7 +447,7 @@ def build_stream_command(
     ig_rotate: int | str | None = 0,
     replay_buffer_dir: str | None = None,
     replay_segment_time: int = 4,
-    replay_segment_wrap: int = 20,
+    replay_segment_wrap: int = 25,
     logo_path: str | None = None,
     logo_x_pct: float = 5.0,
     logo_y_pct: float = 5.0,
@@ -468,6 +495,68 @@ def build_stream_command(
     yt_scale_filters = build_youtube_scale_filters(
         yt_width, yt_height, yt_pix_fmt, include_pix_fmt=not has_logo
     )
+
+    if target == "replay_only":
+        if not replay_buffer_dir:
+            raise ValueError("El modo 'replay_only' requiere activar el buffer circular (replay_enabled).")
+        if yt_is_copy:
+            _append_replay_segment_output(
+                cmd,
+                replay_buffer_dir=replay_buffer_dir,
+                audio_mode=audio_mode,
+                duration=duration,
+                segment_time=replay_segment_time,
+                segment_wrap=replay_segment_wrap,
+                ffmpeg_bin=ffmpeg_bin,
+            )
+            return cmd
+
+        replay_filters = base_filters + yt_scale_filters
+        if logo_input_idx is not None:
+            graph_parts = [f"[0:v]{','.join(replay_filters)}[v_rp_bg]"] if replay_filters else []
+            bg_src = "[v_rp_bg]" if replay_filters else "[0:v]"
+            graph_parts.extend(
+                build_logo_overlay_steps(
+                    bg_src, f"[{logo_input_idx}:v]", "[v_rp]",
+                    target_width=yt_width, pix_fmt=yt_pix_fmt,
+                    logo_x_pct=logo_x_pct, logo_y_pct=logo_y_pct, logo_scale_pct=logo_scale_pct,
+                    logo_rotate=logo_rotate,
+                    suffix="lg_rp",
+                )
+            )
+            cmd.extend(["-filter_complex", ";".join(graph_parts)])
+            _append_replay_segment_output(
+                cmd,
+                replay_buffer_dir=replay_buffer_dir,
+                audio_mode=audio_mode,
+                duration=duration,
+                segment_time=replay_segment_time,
+                segment_wrap=replay_segment_wrap,
+                ffmpeg_bin=ffmpeg_bin,
+                video_map="[v_rp]",
+                video_encoder=effective_yt_encoder,
+                video_bitrate=yt_bitrate,
+                video_fps=yt_fps,
+                video_preset=yt_preset,
+            )
+            return cmd
+
+        _append_replay_segment_output(
+            cmd,
+            replay_buffer_dir=replay_buffer_dir,
+            audio_mode=audio_mode,
+            duration=duration,
+            segment_time=replay_segment_time,
+            segment_wrap=replay_segment_wrap,
+            ffmpeg_bin=ffmpeg_bin,
+            video_map="0:v:0",
+            video_encoder=effective_yt_encoder,
+            video_bitrate=yt_bitrate,
+            video_fps=yt_fps,
+            video_preset=yt_preset,
+            filter_chain=replay_filters,
+        )
+        return cmd
 
     if use_yt and use_ig:
         if yt_is_copy:
@@ -549,13 +638,14 @@ def build_stream_command(
             duration=duration,
             segment_time=replay_segment_time,
             segment_wrap=replay_segment_wrap,
+            ffmpeg_bin=ffmpeg_bin,
         )
         return cmd
 
     if use_yt:
         if yt_is_copy:
             cmd.extend(["-map", "0:v:0", "-c:v", "copy"])
-            if yt_copy_bsf:
+            if yt_copy_bsf and supports_bsf_setts(ffmpeg_bin):
                 cmd.extend([
                     "-bsf:v",
                     COPY_SETTS_BSF,
@@ -588,6 +678,7 @@ def build_stream_command(
             duration=duration,
             segment_time=replay_segment_time,
             segment_wrap=replay_segment_wrap,
+            ffmpeg_bin=ffmpeg_bin,
         )
         return cmd
 
@@ -617,6 +708,7 @@ def build_stream_command(
         duration=duration,
         segment_time=replay_segment_time,
         segment_wrap=replay_segment_wrap,
+        ffmpeg_bin=ffmpeg_bin,
     )
     return cmd
 

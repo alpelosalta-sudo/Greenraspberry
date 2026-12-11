@@ -9,7 +9,12 @@ import subprocess
 import sys
 import time
 
-from replay_manager import ReplayManager, clear_replay_buffer
+from replay_manager import (
+    DEFAULT_TIMEZONE,
+    ReplayManager,
+    clear_replay_buffer,
+    resolve_replay_buffer_dir,
+)
 from stream_common import (
     DEFAULT_INSTAGRAM_RTMPS_URL,
     DEFAULT_YOUTUBE_RTMP_URL,
@@ -126,8 +131,18 @@ def main() -> None:
         "-t",
         "--target",
         choices=VALID_TARGETS,
-        default="youtube",
-        help="Destino de transmisión: youtube, instagram o both (simultáneo)",
+        default="replay_only",
+        help="Modo: replay_only (solo guardar jugadas), youtube, instagram o both",
+    )
+    parser.add_argument(
+        "--cancha",
+        default="A",
+        help="ID de la cancha para nombrar carpetas y clips en Drive (ej: A, B)",
+    )
+    parser.add_argument(
+        "--tz",
+        default=DEFAULT_TIMEZONE,
+        help="Zona horaria para nombrar los clips (por defecto America/Argentina/Salta)",
     )
     parser.add_argument(
         "-k",
@@ -211,13 +226,16 @@ def main() -> None:
     parser.add_argument(
         "--replay",
         action="store_true",
-        help="Activa el buffer circular para guardar jugadas (20s/40s/60s) con botón GPIO",
+        help="Activa el buffer circular para guardar jugadas con botón GPIO (siempre activo en replay_only)",
     )
+    parser.add_argument("--replay-1x", type=int, default=20, help="Segundos para 1 pulsación (por defecto 20)")
+    parser.add_argument("--replay-2x", type=int, default=40, help="Segundos para 2 pulsaciones (por defecto 40)")
+    parser.add_argument("--replay-3x", type=int, default=60, help="Segundos para 3 pulsaciones (por defecto 60)")
     parser.add_argument(
         "--gpio-pin",
         type=int,
         default=17,
-        help="Pin BCM del botón físico GPIO en Raspberry Pi (requiere --replay)",
+        help="Pin BCM del botón físico GPIO en Raspberry Pi (requiere --replay o replay_only)",
     )
     parser.add_argument(
         "--gdrive-remote",
@@ -226,8 +244,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--gdrive-folder",
-        default="Vivoyoutube/Jugadas",
-        help="Carpeta destino en Google Drive",
+        default="Videos Padel",
+        help="Carpeta raíz destino en Google Drive (por defecto Videos Padel)",
     )
     args = parser.parse_args()
 
@@ -251,18 +269,25 @@ def main() -> None:
         if getattr(sys, "frozen", False)
         else Path(__file__).resolve().parent
     )
-    replay_dir = base_dir / "replay_buffer"
+    replay_active = args.replay or args.target == "replay_only"
+    replay_dir = resolve_replay_buffer_dir(base_dir)
     replay_mgr = None
-    if args.replay:
+    if replay_active:
         clear_replay_buffer(replay_dir)
         replay_mgr = ReplayManager(
             buffer_dir=replay_dir,
             clips_dir=base_dir / "clips",
             config_loader=lambda: {
+                "cancha_id": args.cancha,
+                "timezone": args.tz,
                 "ffmpeg_path": ffmpeg_bin,
                 "replay_enabled": True,
                 "replay_press_window_seconds": 1.5,
+                "replay_1x_seconds": args.replay_1x,
+                "replay_2x_seconds": args.replay_2x,
+                "replay_3x_seconds": args.replay_3x,
                 "gdrive_enabled": True,
+                "gdrive_share_public": True,
                 "rclone_path": "rclone",
                 "gdrive_remote": args.gdrive_remote,
                 "gdrive_folder": args.gdrive_folder,
@@ -288,7 +313,7 @@ def main() -> None:
         ig_bitrate=args.ig_bitrate,
         ig_fps=args.ig_fps,
         ig_rotate=ig_rotate,
-        replay_buffer_dir=str(replay_dir) if args.replay else None,
+        replay_buffer_dir=str(replay_dir) if replay_active else None,
         audio_mode=args.audio_mode,
         ffmpeg_bin=ffmpeg_bin,
         dry_run=args.dry_run,
@@ -296,6 +321,7 @@ def main() -> None:
 
     rot_desc = f", rotación {ig_rotate}°" if ig_rotate else ""
     dest_label = {
+        "replay_only": f"Solo Buffer de Jugadas (Cancha {args.cancha}, sin vivo)",
         "youtube": "YouTube Live",
         "instagram": f"Instagram Live ({ig_w}x{ig_h} 9:16 con bandas negras{rot_desc})",
         "both": f"YouTube Live + Instagram Live ({ig_w}x{ig_h} 9:16 con bandas negras{rot_desc})",
@@ -319,7 +345,7 @@ def main() -> None:
         print("\nTransmisión detenida por el usuario.")
     finally:
         if replay_mgr is not None:
-            replay_mgr.stop_gpio_monitor()
+            replay_mgr.stop_background_workers()
 
 
 if __name__ == "__main__":
