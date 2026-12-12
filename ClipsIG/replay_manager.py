@@ -146,8 +146,9 @@ def extract_recent_clip(
     seconds: int,
     ffmpeg_bin: str = "ffmpeg",
     segment_time: int = 4,
+    trim_tail_seconds: float = 0.0,
 ) -> float:
-    """Extract the last `seconds` from circular MPEG-TS segments into an MP4 file."""
+    """Extract `seconds` from circular MPEG-TS segments, optionally trimming `trim_tail_seconds` from the end."""
     segs = [
         p
         for p in sorted(
@@ -159,7 +160,8 @@ def extract_recent_clip(
     if not segs:
         raise RuntimeError("No hay video en el buffer circular todavía. Iniciá la captura primero.")
 
-    needed_segments = max(3, (seconds // max(1, segment_time)) + 3)
+    total_window = int(seconds) + int(max(0.0, float(trim_tail_seconds))) + 2
+    needed_segments = max(3, (total_window // max(1, segment_time)) + 3)
     selected = segs[-needed_segments:]
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,27 +210,36 @@ def extract_recent_clip(
         )
 
         total_dur = probe_duration_seconds(merged_ts, ffmpeg_bin=ffmpeg_bin)
-        seek_start = max(0.0, total_dur - float(seconds))
+        trim_tail = max(0.0, float(trim_tail_seconds))
+        clip_end = max(0.0, total_dur - trim_tail)
+        seek_start = max(0.0, clip_end - float(seconds))
+        extract_len = max(0.5, clip_end - seek_start)
+
+        cut_cmd = [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            f"{seek_start:.2f}",
+            "-i",
+            str(merged_ts),
+        ]
+        if trim_tail > 0.0:
+            cut_cmd.extend(["-t", f"{extract_len:.2f}"])
+        cut_cmd.extend([
+            "-c",
+            "copy",
+            "-avoid_negative_ts",
+            "make_zero",
+            "-movflags",
+            "+faststart",
+            str(output_path),
+        ])
 
         subprocess.run(
-            [
-                ffmpeg_bin,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-ss",
-                f"{seek_start:.2f}",
-                "-i",
-                str(merged_ts),
-                "-c",
-                "copy",
-                "-avoid_negative_ts",
-                "make_zero",
-                "-movflags",
-                "+faststart",
-                str(output_path),
-            ],
+            cut_cmd,
             check=True,
             capture_output=True,
             timeout=30,
@@ -491,13 +502,48 @@ class ReplayManager:
         rel_path = build_clip_relative_path(cancha_id, candidate_dt)
         return rel_path, self.clips_dir / rel_path, candidate_dt
 
-    def _process_clip(self, seconds: int, pressed_dt: datetime) -> None:
+    def trigger_gesture_clip(
+        self,
+        *,
+        cancha_id: str,
+        clip_seconds: int = 20,
+        trim_tail_seconds: float = 3.0,
+        track_id: int = -1,
+        gesture_type: str = "both_arms",
+    ) -> None:
+        """Trigger a clip save from an AI gesture confirmation, excluding the gesture-hold tail."""
+        cfg = self._load_config()
+        if not bool(cfg.get("replay_enabled", True)):
+            return
+        tz_name = str(cfg.get("timezone", DEFAULT_TIMEZONE))
+        trim = max(0.0, float(trim_tail_seconds))
+        play_end_dt = now_local(tz_name) - timedelta(seconds=trim)
+        threading.Thread(
+            target=self._process_clip,
+            args=(int(clip_seconds), play_end_dt),
+            kwargs={
+                "trim_tail_seconds": trim,
+                "cancha_override": cancha_id,
+                "trigger_label": f"Gesto ({gesture_type}, ID #{track_id})",
+            },
+            daemon=True,
+        ).start()
+
+    def _process_clip(
+        self,
+        seconds: int,
+        pressed_dt: datetime,
+        *,
+        trim_tail_seconds: float = 0.0,
+        cancha_override: str | None = None,
+        trigger_label: str = "Botón",
+    ) -> None:
         cfg = self._load_config()
         raw_ff = str(cfg.get("ffmpeg_path", "ffmpeg")).strip() or "ffmpeg"
         ffmpeg_bin = raw_ff if (raw_ff == "ffmpeg" or Path(raw_ff).is_file()) else (shutil.which("ffmpeg") or raw_ff)
         buffer_dir = self.get_buffer_dir(cfg)
         segment_time = max(1, int(cfg.get("replay_segment_time", 4)))
-        cancha_id = sanitize_cancha_id(cfg.get("cancha_id", "A"))
+        cancha_id = sanitize_cancha_id(cancha_override or cfg.get("cancha_id", "A"))
 
         clip_id = uuid.uuid4().hex[:8]
         with self._work_lock:
@@ -514,7 +560,7 @@ class ReplayManager:
                 "size_bytes": 0,
                 "created_at": actual_dt.strftime("%H:%M:%S"),
                 "status": "saving",
-                "detail": f"Extrayendo últimos {seconds}s...",
+                "detail": f"[{trigger_label}] Extrayendo {seconds}s...",
             }
             with self._press_lock:
                 self.clips.appendleft(record)
@@ -526,6 +572,7 @@ class ReplayManager:
                     seconds,
                     ffmpeg_bin=ffmpeg_bin,
                     segment_time=segment_time,
+                    trim_tail_seconds=trim_tail_seconds,
                 )
                 record["actual_seconds"] = round(actual_dur, 1)
                 record["size_bytes"] = clip_path.stat().st_size

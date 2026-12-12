@@ -1,7 +1,11 @@
 __pycache__/
 *.pyc
 *.log
+*.pt
+*_ncnn_model/
 config.json
 ejemplo.mp4
 replay_buffer/
 clips/
+data/
+benchmarks/

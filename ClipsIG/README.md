@@ -110,9 +110,25 @@ Todos los archivos del portal están en [`portal-apps-script/`](portal-apps-scri
 
 ---
 
-## 6. Pruebas automatizadas
+## 6. Detección de gestos (YOLO Pose), ocupación y benchmarks
+
+Toda la configuración de IA está centralizada en [`config.yaml`](config.yaml):
+
+- **Gestos (`gesture_detector.py`):** usa una única inferencia `YOLO Pose` por frame (1, 2 o 5 FPS configurables, independiente del buffer de 25 FPS) + `ByteTrack` por ID de jugador (`IDLE → GESTURE_CANDIDATE → GESTURE_CONFIRMED → COOLDOWN`). Por defecto detecta **ambos brazos levantados (`both_arms`) durante ≥ 3.0 s** (`cooldown` 30 s) y recorta **20 segundos previos al inicio del gesto** (excluyendo los 3 s en los que levantaron los brazos).
+- **Ocupación (`occupancy_tracker.py`):** módulo independiente con ROI poligonal (`roi_polygon`), umbrales `5 s` ocupado / `120 s` desocupado y exportación automática en `data/occupancy_sessions_*.csv` y `data/occupancy_stats_*.json`.
+- **Multicancha (`vision_pipeline.py`):** soporta `single_court` (1 Pi por cancha) y `multi_court` (compartiendo el modelo YOLO cargado en memoria entre cámaras).
+- **Benchmarks reales (`benchmark.py`):**
+  ```bash
+  python benchmark.py --video ejemplo.mp4 --duration 10
+  python benchmark.py --video ejemplo.mp4 --try-ncnn
+  ```
+  Guarda métricas medidas (FPS de captura/IA, ms por inferencia, CPU por núcleo y total 4 núcleos, RAM y temperatura de Raspberry Pi) en `benchmarks/`.
+
+---
+
+## 7. Pruebas automatizadas
 
 ```cmd
 node --test tests/pure_logic.test.js
-python -m unittest -v tests/rpi_naming_test.py
+python -m unittest -v tests/rpi_naming_test.py tests/ai_pipeline_test.py
 ```

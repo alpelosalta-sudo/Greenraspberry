@@ -54,13 +54,20 @@ HTML_PAGE = """<!DOCTYPE html>
   <div class="container">
     <div class="card">
       <h1>ClipsIG — Captura de Jugadas Pádel</h1>
-      <div>Estado buffer: <span id="status" class="badge stopped">stopped</span> · Botón GPIO: <span id="gpioBadge" class="badge stopped">inactivo</span></div>
+      <div>Estado buffer: <span id="status" class="badge stopped">stopped</span> · Botón GPIO: <span id="gpioBadge" class="badge stopped">inactivo</span> · IA Pose: <span id="aiBadge" class="badge stopped">detenida</span></div>
       <div id="gpioDetail" style="font-size:0.82rem; color:#94a3b8; margin-top:6px;"></div>
       <div id="lastError" style="color:#fca5a5; margin-top:8px; font-size:0.9rem;"></div>
       <div class="row">
         <button class="btn-start" onclick="control('start')">Iniciar Captura</button>
         <button class="btn-stop" onclick="control('stop')">Detener Captura</button>
+        <button class="btn-save" onclick="control('ai/start')">Iniciar IA (Pose + Ocupación)</button>
+        <button class="btn-muted" onclick="control('ai/stop')">Detener IA</button>
       </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0; font-size:1.1rem;">IA YOLO Pose — Gestos, Ocupación y Rendimiento</h2>
+      <div id="aiSummary" style="font-size:0.86rem; color:#cbd5e1; line-height:1.6;">IA detenida. Configurá parámetros en <code>config.yaml</code>.</div>
     </div>
 
     <div class="card">
@@ -707,6 +714,38 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     }
 
+    function renderAI(ai) {
+      const badge = document.getElementById('aiBadge');
+      const box = document.getElementById('aiSummary');
+      if (!ai || !ai.available) {
+        badge.textContent = 'no disponible';
+        badge.className = 'badge error';
+        box.textContent = 'Módulo IA no disponible en este entorno.';
+        return;
+      }
+      badge.textContent = ai.running ? 'activa' : 'detenida';
+      badge.className = 'badge ' + (ai.running ? 'running' : 'stopped');
+      const entries = Object.entries(ai.courts || {});
+      if (!entries.length) {
+        box.textContent = 'IA detenida. Tocá "Iniciar IA (Pose + Ocupación)" para detectar gestos y ocupación.';
+        return;
+      }
+      const lines = [];
+      for (const [cid, st] of entries) {
+        const occ = st.occupancy || {};
+        const gst = st.gesture || {};
+        const perf = st.perf || {};
+        const temp = perf.rpi_temp_c != null ? `${perf.rpi_temp_c}°C` : 'N/A';
+        lines.push(
+          `Cancha ${cid}: Ocupación=${occ.state || 'N/A'} (${occ.players_in_roi ?? 0} en ROI, sesiones=${occ.completed_sessions_count ?? 0}) | ` +
+          `Gestos=${gst.total_confirmed ?? 0} (${gst.gesture_type || 'both_arms'}, ${gst.hold_time_seconds ?? 3}s) | ` +
+          `Cap=${perf.capture_fps ?? 0} FPS · IA=${perf.inference_fps ?? 0} FPS (${perf.inference_ms_avg ?? 0} ms) · ` +
+          `CPU 4-core=${perf.process_cpu_all_cores_pct ?? 0}% (1-core=${perf.process_cpu_1core_pct ?? 0}%) · RAM=${perf.process_rss_mb ?? 0} MB · Temp=${temp}`
+        );
+      }
+      box.textContent = lines.join(' | ');
+    }
+
     async function refreshStatus() {
       const res = await fetch('/api/status');
       const data = await res.json();
@@ -716,6 +755,7 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('lastError').textContent = data.last_error || '';
       document.getElementById('logs').textContent = (data.logs || []).join('\\n') || 'Sin logs aún.';
       renderReplay(data.replay);
+      renderAI(data.ai);
     }
 
     loadConfig();
@@ -753,6 +793,7 @@ class Handler(BaseHTTPRequestHandler):
                     "last_error": manager.last_error,
                     "logs": list(manager.recent_logs)[-50:],
                     "replay": manager.replay.get_status(),
+                    "ai": manager.get_ai_status(),
                 },
             )
         elif parsed.path == "/api/config":
@@ -795,6 +836,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": ok, "message": msg})
         elif self.path == "/api/stop":
             ok, msg = manager.stop()
+            self._send_json(200, {"ok": ok, "message": msg})
+        elif self.path == "/api/ai/start":
+            ok, msg = manager.start_ai()
+            self._send_json(200, {"ok": ok, "message": msg})
+        elif self.path == "/api/ai/stop":
+            ok, msg = manager.stop_ai()
             self._send_json(200, {"ok": ok, "message": msg})
         elif self.path == "/api/replay/press":
             result = manager.replay.register_press()

@@ -20,6 +20,7 @@ from replay_manager import (
     clear_replay_buffer,
     resolve_replay_buffer_dir,
 )
+from config_loader import load_yaml_config, save_yaml_config
 from stream_common import (
     build_logo_overlay_steps,
     build_replay_command,
@@ -71,7 +72,7 @@ CONFIG_DEFAULTS = {
     "replay_2x_seconds": 40,
     "replay_3x_seconds": 60,
     "replay_segment_time": 4,
-    "replay_segment_wrap": 25,
+    "replay_segment_wrap": 30,
     "replay_buffer_dir": "",
     "local_clips_retention_days": 3,
     "gdrive_enabled": True,
@@ -305,7 +306,7 @@ def build_ffmpeg_command(cfg: dict) -> list[str]:
     logo_path = resolve_logo_path(cfg)
     buffer_dir = resolve_replay_buffer_dir(BASE_DIR, cfg)
     seg_time = max(1, int(cfg.get("replay_segment_time", 4)))
-    seg_wrap = max(4, int(cfg.get("replay_segment_wrap", 25)))
+    seg_wrap = max(4, int(cfg.get("replay_segment_wrap", 30)))
 
     return build_replay_command(
         ffmpeg_bin=ffmpeg_bin,
@@ -344,6 +345,44 @@ class CaptureManager:
             config_loader=load_config,
             logger=self.logger,
         )
+        self.vision = None
+        try:
+            from vision_pipeline import VisionPipelineManager
+
+            self.vision = VisionPipelineManager(
+                on_gesture_confirmed=self._on_gesture_confirmed,
+                logger=self.logger,
+            )
+        except Exception as exc:
+            self.logger.warning("Módulo IA (YOLO Pose) no disponible: %s", exc)
+
+    def _on_gesture_confirmed(self, event) -> None:
+        trim_tail = event.hold_duration if event.exclude_gesture_hold_from_clip else 0.0
+        self.replay.trigger_gesture_clip(
+            cancha_id=event.cancha_id,
+            clip_seconds=event.clip_seconds,
+            trim_tail_seconds=trim_tail,
+            track_id=event.track_id,
+            gesture_type=event.gesture_type,
+        )
+
+    def start_ai(self) -> tuple[bool, str]:
+        if self.vision is None:
+            return False, "El módulo IA no está disponible en este entorno."
+        return self.vision.start()
+
+    def stop_ai(self) -> tuple[bool, str]:
+        if self.vision is None:
+            return False, "El módulo IA no está disponible."
+        self.vision.stop()
+        return True, "Pipeline IA detenido."
+
+    def get_ai_status(self) -> dict:
+        if self.vision is None:
+            return {"running": False, "available": False, "courts": {}}
+        status = self.vision.get_status()
+        status["available"] = True
+        return status
 
     def start(self) -> tuple[bool, str]:
         with self._lock:
@@ -382,6 +421,8 @@ class CaptureManager:
 
     def stop(self) -> tuple[bool, str]:
         self._stop_event.set()
+        if self.vision is not None:
+            self.vision.stop()
         with self._lock:
             if self._process and self._process.poll() is None:
                 self.logger.info("Deteniendo proceso FFmpeg...")

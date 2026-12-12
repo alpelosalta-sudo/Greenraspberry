@@ -3,7 +3,10 @@ set -euo pipefail
 
 echo "=== Instalando dependencias para Raspberry Pi 5 (ClipsIG Pádel) ==="
 sudo apt-get update
-sudo apt-get install -y ffmpeg python3 python3-gpiozero python3-lgpio rclone tzdata
+sudo apt-get install -y ffmpeg python3 python3-pip python3-gpiozero python3-lgpio python3-yaml python3-psutil python3-opencv rclone tzdata
+
+echo "=== Instalando dependencias Python de IA (Ultralytics / Supervision / Trackers) ==="
+python3 -m pip install --break-system-packages --upgrade ultralytics supervision trackers ncnn || true
 
 if command -v timedatectl >/dev/null 2>&1; then
   sudo timedatectl set-timezone America/Argentina/Salta || true
