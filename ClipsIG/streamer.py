@@ -384,6 +384,36 @@ class CaptureManager:
         status["available"] = True
         return status
 
+    def get_ai_video_jpeg(self, cancha_id: str | None = None, *, diagnostic: bool = False) -> bytes | None:
+        if self.vision is None:
+            return None
+        return self.vision.get_annotated_jpeg(cancha_id=cancha_id, diagnostic=diagnostic)
+
+    def get_ai_config(self) -> dict:
+        return load_yaml_config()
+
+    def update_ai_config(self, updates: dict) -> tuple[bool, str]:
+        cfg = load_yaml_config()
+        for section in ("models", "inference", "gesture", "occupancy"):
+            if isinstance(updates.get(section), dict):
+                cfg.setdefault(section, {}).update(updates[section])
+        if isinstance(updates.get("roi_polygon"), list) and len(updates["roi_polygon"]) >= 3:
+            cams = cfg.get("cameras") or []
+            if cams:
+                cams[0]["roi_polygon"] = [
+                    [round(float(p[0]), 4), round(float(p[1]), 4)]
+                    for p in updates["roi_polygon"]
+                ]
+        save_yaml_config(cfg)
+        if self.vision is not None:
+            self.vision.apply_config(cfg)
+        return True, "Parámetros de IA y polígono guardados en config.yaml."
+
+    def seek_ai_video(self, pct: float, cancha_id: str | None = None) -> tuple[bool, str]:
+        if self.vision is None:
+            return False, "Módulo IA no disponible."
+        return self.vision.seek_video(pct, cancha_id=cancha_id)
+
     def start(self) -> tuple[bool, str]:
         with self._lock:
             if self._thread and self._thread.is_alive():

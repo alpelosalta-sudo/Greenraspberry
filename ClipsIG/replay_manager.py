@@ -576,15 +576,17 @@ class ReplayManager:
                 )
                 record["actual_seconds"] = round(actual_dur, 1)
                 record["size_bytes"] = clip_path.stat().st_size
-                record["status"] = "uploading"
-                record["detail"] = "Subiendo a Google Drive..."
-                with self._press_lock:
-                    self.state = {
-                        "status": "uploading",
-                        "pending_presses": 0,
-                        "target_seconds": seconds,
-                        "message": f"Clip {clip_name} ({record['actual_seconds']}s) creado. Subiendo a Google Drive...",
-                    }
+
+                if bool(cfg.get("gdrive_enabled", True)):
+                    record["status"] = "uploading"
+                    record["detail"] = "Subiendo a Google Drive..."
+                    with self._press_lock:
+                        self.state = {
+                            "status": "uploading",
+                            "pending_presses": 0,
+                            "target_seconds": seconds,
+                            "message": f"Clip {clip_name} ({record['actual_seconds']}s) creado. Subiendo a Google Drive...",
+                        }
 
                 upload_status, detail = upload_to_gdrive(clip_path, cfg, rel_path)
                 record["status"] = upload_status

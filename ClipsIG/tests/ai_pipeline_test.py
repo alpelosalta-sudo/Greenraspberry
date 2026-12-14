@@ -20,7 +20,7 @@ from gesture_detector import (  # noqa: E402
     RIGHT_WRIST,
     GestureDetector,
 )
-from occupancy_tracker import OccupancyTracker  # noqa: E402
+from occupancy_tracker import OccupancyTracker, point_in_polygon, scale_roi_polygon  # noqa: E402
 from perf_monitor import PerformanceMonitor  # noqa: E402
 from vision_pipeline import create_bytetrack, update_bytetrack  # noqa: E402
 
@@ -49,7 +49,8 @@ def make_person_keypoints(
 
 class AIPipelineTests(unittest.TestCase):
     def test_yaml_config_defaults_loaded(self) -> None:
-        cfg = load_yaml_config()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = load_yaml_config(Path(tmpdir) / "new_config.yaml")
         self.assertEqual(cfg["gesture"]["gesture_type"], "both_arms")
         self.assertEqual(cfg["gesture"]["hold_time_seconds"], 3.0)
         self.assertEqual(cfg["gesture"]["clip_duration_seconds"], 20)
@@ -174,6 +175,11 @@ class AIPipelineTests(unittest.TestCase):
         self.assertIn("process_cpu_1core_pct", snap)
         self.assertIn("process_cpu_all_cores_pct", snap)
         self.assertEqual(snap["persons_detected_last"], 4)
+
+    def test_roi_polygon_filters_outside_spectators(self) -> None:
+        poly = scale_roi_polygon([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]], 1000, 1000)
+        self.assertTrue(point_in_polygon(500, 500, poly))
+        self.assertFalse(point_in_polygon(50, 500, poly))
 
 
 if __name__ == "__main__":

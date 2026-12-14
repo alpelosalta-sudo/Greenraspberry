@@ -14,9 +14,27 @@ import supervision as sv
 from ultralytics import YOLO
 
 from config_loader import BASE_DIR, load_yaml_config, resolve_camera_ai_source
-from gesture_detector import GestureDetector, GestureEvent
-from occupancy_tracker import OccupancyTracker
+from gesture_detector import (
+    LEFT_ELBOW,
+    LEFT_SHOULDER,
+    LEFT_WRIST,
+    RIGHT_ELBOW,
+    RIGHT_SHOULDER,
+    RIGHT_WRIST,
+    GestureDetector,
+    GestureEvent,
+)
+from occupancy_tracker import OccupancyTracker, point_in_polygon, scale_roi_polygon
 from perf_monitor import PerformanceMonitor
+
+COCO_SKELETON = (
+    (0, 1), (0, 2), (1, 3), (2, 4),
+    (5, 6), (5, 11), (6, 12), (11, 12),
+    (5, 7), (7, 9), (6, 8), (8, 10),
+    (11, 13), (13, 15), (12, 14), (14, 16),
+)
+LEFT_ARM_LINKS = {(5, 7), (7, 9)}
+RIGHT_ARM_LINKS = {(6, 8), (8, 10)}
 
 
 def create_bytetrack(tracking_cfg: dict[str, Any], inference_fps: float):
@@ -171,12 +189,27 @@ class CourtAIWorker:
         self.pose_model_name = str(models_cfg.get("pose_model", "yolo11n-pose.pt"))
         self.backend = str(models_cfg.get("backend", "auto"))
         self.input_size = int(models_cfg.get("input_size", 640))
-        self.person_conf = float(models_cfg.get("person_confidence", 0.35))
+        self.person_conf = float(models_cfg.get("person_confidence", 0.20))
         self.max_players = int(models_cfg.get("max_expected_players", 4))
+        self.crop_to_roi = bool(models_cfg.get("crop_to_roi", False))
+        self.filter_to_roi = bool(models_cfg.get("filter_to_roi", True))
         self.device = str(models_cfg.get("device", "cpu"))
         self.inference_fps = max(0.5, float(inf_cfg.get("fps", 1.0)))
 
-        self.tracker = create_bytetrack(trk_cfg, self.inference_fps)
+        self.tracker = create_bytetrack(
+            {
+                **trk_cfg,
+                "track_activation_threshold": min(
+                    float(trk_cfg.get("track_activation_threshold", 0.25)),
+                    self.person_conf,
+                ),
+                "high_conf_det_threshold": min(
+                    float(trk_cfg.get("high_conf_det_threshold", 0.35)),
+                    max(0.20, self.person_conf + 0.05),
+                ),
+            },
+            self.inference_fps,
+        )
         self.gesture_detector = GestureDetector(
             cancha_id=self.cancha_id,
             enabled=bool(gst_cfg.get("enabled", True)),
@@ -213,12 +246,51 @@ class CourtAIWorker:
         self.perf = PerformanceMonitor()
 
         self._stop_event = threading.Event()
+        self._seek_pct_request: float | None = None
         self._frame_lock = threading.Lock()
         self._latest_frame: np.ndarray | None = None
         self._latest_frame_seq: int = 0
+        self._ann_lock = threading.Lock()
+        self._last_annotations: dict[str, Any] = {
+            "frame_w": 0,
+            "frame_h": 0,
+            "persons": [],
+            "confirmed_flash_until": 0.0,
+        }
         self._capture_thread: threading.Thread | None = None
         self._ai_thread: threading.Thread | None = None
         self.last_error: str = ""
+
+    def apply_runtime_config(self, global_cfg: dict[str, Any]) -> None:
+        """Hot-update AI, gesture, and occupancy settings on the running worker."""
+        self.global_cfg = global_cfg
+        models_cfg = global_cfg.get("models", {})
+        inf_cfg = global_cfg.get("inference", {})
+        gst_cfg = global_cfg.get("gesture", {})
+        occ_cfg = global_cfg.get("occupancy", {})
+
+        self.pose_model_name = str(models_cfg.get("pose_model", self.pose_model_name))
+        self.input_size = int(models_cfg.get("input_size", self.input_size))
+        self.person_conf = float(models_cfg.get("person_confidence", self.person_conf))
+        self.max_players = int(models_cfg.get("max_expected_players", self.max_players))
+        if "crop_to_roi" in models_cfg:
+            self.crop_to_roi = bool(models_cfg["crop_to_roi"])
+        if "filter_to_roi" in models_cfg:
+            self.filter_to_roi = bool(models_cfg["filter_to_roi"])
+        self.inference_fps = max(0.5, float(inf_cfg.get("fps", self.inference_fps)))
+
+        self.gesture_detector.apply_config(gst_cfg)
+        if "enabled" in occ_cfg:
+            self.occupancy.enabled = bool(occ_cfg["enabled"])
+        if "occupied_threshold_seconds" in occ_cfg:
+            self.occupancy.occupied_threshold_seconds = max(0.5, float(occ_cfg["occupied_threshold_seconds"]))
+        if "unoccupied_threshold_seconds" in occ_cfg:
+            self.occupancy.unoccupied_threshold_seconds = max(1.0, float(occ_cfg["unoccupied_threshold_seconds"]))
+
+        for cam in global_cfg.get("cameras", []):
+            if str(cam.get("cancha_id", "")).strip() == self.cancha_id and cam.get("roi_polygon"):
+                self.occupancy.roi_polygon_raw = [list(p) for p in cam["roi_polygon"]]
+                break
 
     def start(self) -> None:
         if self._ai_thread and self._ai_thread.is_alive():
@@ -262,7 +334,13 @@ class CourtAIWorker:
             last_read_ts = time.monotonic()
 
             try:
+                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
                 while not self._stop_event.is_set():
+                    if is_local and self._seek_pct_request is not None and total_frames > 0:
+                        target_idx = max(0, min(total_frames - 1, int(total_frames * (self._seek_pct_request / 100.0))))
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, target_idx)
+                        self._seek_pct_request = None
+
                     ok, frame = cap.read()
                     if not ok:
                         if is_local:
@@ -295,9 +373,22 @@ class CourtAIWorker:
         t0 = time.perf_counter()
 
         model, model_lock = self.model_registry.get_model(self.pose_model_name, backend=self.backend)
+        h, w = frame.shape[:2]
+        infer_img = frame
+        off_x, off_y = 0, 0
+        if self.crop_to_roi and self.occupancy.enabled:
+            poly_px = scale_roi_polygon(self.occupancy.roi_polygon_raw, w, h)
+            rx1 = max(0, int(np.min(poly_px[:, 0])))
+            ry1 = max(0, int(np.min(poly_px[:, 1])))
+            rx2 = min(w, int(np.max(poly_px[:, 0])))
+            ry2 = min(h, int(np.max(poly_px[:, 1])))
+            if (rx2 - rx1) >= 64 and (ry2 - ry1) >= 64:
+                infer_img = frame[ry1:ry2, rx1:rx2]
+                off_x, off_y = rx1, ry1
+
         with model_lock:
             results = model.predict(
-                frame,
+                infer_img,
                 imgsz=self.input_size,
                 conf=self.person_conf,
                 classes=[0],
@@ -306,8 +397,15 @@ class CourtAIWorker:
             )
         t_inf = (time.perf_counter() - t0) * 1000.0
 
-        h, w = frame.shape[:2]
         detections, kpts_list = extract_pose_detections(results[0], max_players=self.max_players)
+        if (off_x or off_y) and len(detections) > 0:
+            detections.xyxy[:, [0, 2]] += float(off_x)
+            detections.xyxy[:, [1, 3]] += float(off_y)
+            for kp in kpts_list:
+                if len(kp) > 0:
+                    valid_mask = (kp[:, 0] > 1.0) | (kp[:, 1] > 1.0)
+                    kp[valid_mask, 0] += float(off_x)
+                    kp[valid_mask, 1] += float(off_y)
         persons_detected = len(detections)
 
         tracked = update_bytetrack(self.tracker, detections) if persons_detected > 0 else detections
@@ -318,12 +416,19 @@ class CourtAIWorker:
         gesture_inputs: list[dict[str, Any]] = []
         players_tracked = 0
 
+        poly_px = scale_roi_polygon(self.occupancy.roi_polygon_raw, w, h)
         for i in range(len(tracked)):
             tid = int(tracker_ids[i]) if i < len(tracker_ids) and tracker_ids[i] is not None else -1
             if tid >= 0:
                 players_tracked += 1
             bbox = tuple(float(v) for v in tracked.xyxy[i])
             occ_inputs.append((tid, bbox))  # type: ignore[arg-type]
+
+            if self.filter_to_roi:
+                foot_x = (bbox[0] + bbox[2]) * 0.5
+                foot_y = bbox[3]
+                if not point_in_polygon(foot_x, foot_y, poly_px):
+                    continue
 
             if i < len(orig_indices):
                 src_idx = int(orig_indices[i])
@@ -340,6 +445,47 @@ class CourtAIWorker:
         self.occupancy.update(occ_inputs, w, h, ts)
         events = self.gesture_detector.update(gesture_inputs, ts)
         t_total = (time.perf_counter() - t0) * 1000.0
+
+        # Snapshot annotations for live video & diagnostic overlay
+        ann_persons = []
+        for item in gesture_inputs:
+            tid = int(item["track_id"])
+            st = self.gesture_detector.players.get(tid)
+            held_s = 0.0
+            cd_rem = 0.0
+            st_name = "IDLE"
+            left_up = False
+            right_up = False
+            if st is not None:
+                st_name = st.state
+                left_up = st.left_raised
+                right_up = st.right_raised
+                if st.state == "GESTURE_CANDIDATE" and st.candidate_start_ts is not None:
+                    held_s = max(0.0, ts - st.candidate_start_ts)
+                elif st.state == "COOLDOWN":
+                    cd_rem = max(0.0, st.cooldown_until - ts)
+            kpts_arr = item["keypoints"]
+            ann_persons.append({
+                "track_id": tid,
+                "bbox": item["bbox"],
+                "keypoints": kpts_arr.tolist() if hasattr(kpts_arr, "tolist") else kpts_arr,
+                "state": st_name,
+                "left_raised": left_up,
+                "right_raised": right_up,
+                "held_seconds": held_s,
+                "cooldown_remaining": cd_rem,
+            })
+
+        with self._ann_lock:
+            flash_until = float(self._last_annotations.get("confirmed_flash_until", 0.0))
+            if events:
+                flash_until = ts + 5.0
+            self._last_annotations = {
+                "frame_w": w,
+                "frame_h": h,
+                "persons": ann_persons,
+                "confirmed_flash_until": flash_until,
+            }
 
         self.perf.record_inference(
             inference_ms=t_inf,
@@ -388,12 +534,134 @@ class CourtAIWorker:
             if self._stop_event.wait(sleep_for):
                 break
 
+    def render_annotated_jpeg(self, *, diagnostic: bool = False, max_width: int = 960) -> bytes | None:
+        """Render the latest live video frame with boxes, skeletons, IDs, ROI, and gesture diagnostics."""
+        with self._frame_lock:
+            if self._latest_frame is None:
+                return None
+            canvas = self._latest_frame.copy()
+
+        with self._ann_lock:
+            ann = dict(self._last_annotations)
+
+        orig_h, orig_w = canvas.shape[:2]
+        scale = 1.0
+        if orig_w > max_width > 0:
+            scale = max_width / float(orig_w)
+            canvas = cv2.resize(canvas, (max_width, max(2, int(round(orig_h * scale)))), interpolation=cv2.INTER_AREA)
+
+        ch, cw = canvas.shape[:2]
+        now_ts = time.monotonic()
+
+        if self.occupancy.enabled:
+            poly_px = scale_roi_polygon(self.occupancy.roi_polygon_raw, cw, ch)
+            occ_color = (34, 197, 94) if self.occupancy.state == "OCCUPIED" else (245, 158, 11)
+            cv2.polylines(canvas, [poly_px], True, (occ_color[2], occ_color[1], occ_color[0]), 2)
+
+        conf_thresh = self.gesture_detector.keypoint_confidence_threshold
+        hold_target = self.gesture_detector.hold_time_seconds
+
+        for p in ann.get("persons", []):
+            x1, y1, x2, y2 = [v * scale for v in p["bbox"]]
+            ix1, iy1, ix2, iy2 = int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2))
+            tid = int(p["track_id"])
+            st_name = p["state"]
+            left_up = bool(p["left_raised"])
+            right_up = bool(p["right_raised"])
+
+            if st_name == "GESTURE_CANDIDATE":
+                box_color = (0, 215, 255)
+            elif st_name == "COOLDOWN":
+                box_color = (180, 120, 255)
+            else:
+                box_color = (255, 180, 40)
+
+            cv2.rectangle(canvas, (ix1, iy1), (ix2, iy2), box_color, 2)
+
+            if st_name == "GESTURE_CANDIDATE":
+                st_label = f"CAND {p['held_seconds']:.1f}/{hold_target:.1f}s"
+            elif st_name == "COOLDOWN":
+                st_label = f"COOL {p['cooldown_remaining']:.0f}s"
+            else:
+                st_label = "IDLE"
+
+            tag = f"#{tid} {st_label}"
+            if diagnostic:
+                tag += f" L:{'UP' if left_up else 'dn'} R:{'UP' if right_up else 'dn'}"
+            lbl_h = 18 if ch < 400 else 22
+            font_sz = 0.40 if ch < 400 else 0.48
+            cv2.rectangle(canvas, (ix1, max(0, iy1 - lbl_h)), (min(cw, ix1 + max(95, len(tag) * 7)), iy1), box_color, -1)
+            cv2.putText(canvas, tag, (ix1 + 3, max(12, iy1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, font_sz, (10, 15, 25), 1, cv2.LINE_AA)
+
+            if diagnostic:
+                cv2.circle(canvas, (int(round((x1 + x2) * 0.5)), iy2), 4, (0, 255, 255), -1)
+
+            kpts = p.get("keypoints") or []
+            if len(kpts) > 0:
+                def _kp_valid_xy(kp_row):
+                    return (kp_row[0] > 1.0 or kp_row[1] > 1.0) and kp_row[2] >= 0.05
+
+                for a, b in COCO_SKELETON:
+                    if a >= len(kpts) or b >= len(kpts):
+                        continue
+                    if not _kp_valid_xy(kpts[a]) or not _kp_valid_xy(kpts[b]):
+                        continue
+                    ax, ay, ac = kpts[a][0] * scale, kpts[a][1] * scale, kpts[a][2]
+                    bx, by, bc = kpts[b][0] * scale, kpts[b][1] * scale, kpts[b][2]
+                    if ac < conf_thresh or bc < conf_thresh:
+                        if diagnostic:
+                            cv2.line(canvas, (int(ax), int(ay)), (int(bx), int(by)), (60, 60, 220), 1)
+                        continue
+                    if (a, b) in LEFT_ARM_LINKS or (b, a) in LEFT_ARM_LINKS:
+                        lcolor = (34, 220, 60) if left_up else (0, 165, 255)
+                        thick = 2 if left_up else 1
+                    elif (a, b) in RIGHT_ARM_LINKS or (b, a) in RIGHT_ARM_LINKS:
+                        lcolor = (34, 220, 60) if right_up else (0, 165, 255)
+                        thick = 2 if right_up else 1
+                    else:
+                        lcolor = (220, 200, 80)
+                        thick = 1
+                    cv2.line(canvas, (int(ax), int(ay)), (int(bx), int(by)), lcolor, thick, cv2.LINE_AA)
+
+                dot_r = 2 if ch < 400 else 3
+                for idx, kp in enumerate(kpts):
+                    if not _kp_valid_xy(kp) or kp[2] < conf_thresh:
+                        continue
+                    kx, ky = kp[0] * scale, kp[1] * scale
+                    is_arm = idx in (LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_ELBOW, RIGHT_ELBOW, LEFT_WRIST, RIGHT_WRIST)
+                    kcolor = (0, 255, 120) if is_arm else (255, 220, 120)
+                    cv2.circle(canvas, (int(kx), int(ky)), dot_r + (1 if is_arm else 0), kcolor, -1)
+
+                if diagnostic and len(kpts) > RIGHT_WRIST:
+                    for s_idx, w_idx in ((LEFT_SHOULDER, LEFT_WRIST), (RIGHT_SHOULDER, RIGHT_WRIST)):
+                        if _kp_valid_xy(kpts[s_idx]) and kpts[s_idx][2] >= conf_thresh:
+                            sy = int(round(kpts[s_idx][1] * scale))
+                            sx = int(round(kpts[s_idx][0] * scale))
+                            cv2.line(canvas, (max(0, sx - 20), sy), (min(cw, sx + 20), sy), (255, 255, 255), 1)
+                        if _kp_valid_xy(kpts[w_idx]) and kpts[w_idx][2] >= 0.15:
+                            wx = int(round(kpts[w_idx][0] * scale))
+                            wy = int(round(kpts[w_idx][1] * scale))
+                            cv2.putText(canvas, f"{kpts[w_idx][2]:.2f}", (wx + 3, max(12, wy - 3)), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (255, 255, 255), 1)
+
+        occ_txt = f"Ocupacion: {self.occupancy.state} ({self.occupancy.players_in_roi} ROI)"
+        gst_txt = f"Gestos: {'ON' if self.gesture_detector.enabled else 'OFF'} ({self.gesture_detector.gesture_type}) | OK={self.gesture_detector.total_confirmed}"
+        cv2.rectangle(canvas, (0, 0), (cw, 28), (15, 23, 42), -1)
+        cv2.putText(canvas, f"Cancha {self.cancha_id} | {occ_txt} | {gst_txt}", (10, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (240, 245, 255), 1, cv2.LINE_AA)
+
+        if now_ts <= float(ann.get("confirmed_flash_until", 0.0)):
+            cv2.rectangle(canvas, (0, 30), (cw, 66), (22, 163, 74), -1)
+            cv2.putText(canvas, "GESTO CONFIRMADO! GUARDANDO CLIP DE 20s...", (16, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
+
+        ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        return bytes(buf) if ok else None
+
     def get_status(self) -> dict[str, Any]:
+        now_ts = time.monotonic()
         return {
             "cancha_id": self.cancha_id,
             "last_error": self.last_error,
-            "gesture": self.gesture_detector.get_summary(),
-            "occupancy": self.occupancy.get_summary(time.monotonic()),
+            "gesture": self.gesture_detector.get_summary(now_ts),
+            "occupancy": self.occupancy.get_summary(now_ts),
             "perf": self.perf.snapshot(),
         }
 
@@ -446,6 +714,30 @@ class VisionPipelineManager:
     def stop(self) -> None:
         with self._lock:
             self.stop_locked()
+
+    def apply_config(self, cfg: dict[str, Any]) -> None:
+        with self._lock:
+            for worker in self.workers.values():
+                worker.apply_runtime_config(cfg)
+
+    def seek_video(self, pct: float, cancha_id: str | None = None) -> tuple[bool, str]:
+        with self._lock:
+            if not self.workers:
+                return False, "Iniciá la IA primero."
+            worker = self.workers.get(cancha_id) if cancha_id else next(iter(self.workers.values()))
+            if worker is None:
+                return False, "Cancha no encontrada."
+            worker._seek_pct_request = max(0.0, min(99.0, float(pct)))
+            return True, f"Saltando al {pct:.0f}% del video..."
+
+    def get_annotated_jpeg(self, cancha_id: str | None = None, *, diagnostic: bool = False) -> bytes | None:
+        with self._lock:
+            if not self.workers:
+                return None
+            worker = self.workers.get(cancha_id) if cancha_id else next(iter(self.workers.values()))
+        if worker is None:
+            return None
+        return worker.render_annotated_jpeg(diagnostic=diagnostic)
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:

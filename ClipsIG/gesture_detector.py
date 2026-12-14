@@ -179,6 +179,30 @@ class GestureDetector:
         self.players: dict[int, PlayerGestureState] = {}
         self._last_court_event_ts: float = -1e9
         self.total_confirmed: int = 0
+        self.last_confirmed_event: dict | None = None
+
+    def apply_config(self, gst_cfg: dict) -> None:
+        """Hot-reload gesture parameters without losing active tracks."""
+        if "enabled" in gst_cfg:
+            self.enabled = bool(gst_cfg["enabled"])
+        if "gesture_type" in gst_cfg and gst_cfg["gesture_type"] in ("one_arm", "both_arms"):
+            self.gesture_type = str(gst_cfg["gesture_type"])
+        if "hold_time_seconds" in gst_cfg:
+            self.hold_time_seconds = max(0.2, float(gst_cfg["hold_time_seconds"]))
+        if "keypoint_confidence_threshold" in gst_cfg:
+            self.keypoint_confidence_threshold = max(0.05, min(0.95, float(gst_cfg["keypoint_confidence_threshold"])))
+        if "cooldown_seconds" in gst_cfg:
+            self.cooldown_seconds = max(0.0, float(gst_cfg["cooldown_seconds"]))
+        if "court_cooldown_seconds" in gst_cfg:
+            self.court_cooldown_seconds = max(0.0, float(gst_cfg["court_cooldown_seconds"]))
+        if "max_visibility_gap_seconds" in gst_cfg:
+            self.max_visibility_gap_seconds = max(0.2, float(gst_cfg["max_visibility_gap_seconds"]))
+        if "clip_duration_seconds" in gst_cfg:
+            self.clip_duration_seconds = max(5, int(gst_cfg["clip_duration_seconds"]))
+        if "post_event_seconds" in gst_cfg:
+            self.post_event_seconds = max(0.0, float(gst_cfg["post_event_seconds"]))
+        if "exclude_gesture_hold_from_clip" in gst_cfg:
+            self.exclude_gesture_hold_from_clip = bool(gst_cfg["exclude_gesture_hold_from_clip"])
 
     def _try_reassociate_candidate(
         self,
@@ -297,19 +321,26 @@ class GestureDetector:
                             st.state = "GESTURE_CONFIRMED"
                             self._last_court_event_ts = now_ts
                             self.total_confirmed += 1
-                            events.append(
-                                GestureEvent(
-                                    cancha_id=self.cancha_id,
-                                    track_id=tid,
-                                    gesture_type=self.gesture_type,
-                                    gesture_started_at=st.candidate_start_ts,
-                                    confirmed_at=now_ts,
-                                    hold_duration=held,
-                                    clip_seconds=self.clip_duration_seconds,
-                                    post_event_seconds=self.post_event_seconds,
-                                    exclude_gesture_hold_from_clip=self.exclude_gesture_hold_from_clip,
-                                )
+                            ev = GestureEvent(
+                                cancha_id=self.cancha_id,
+                                track_id=tid,
+                                gesture_type=self.gesture_type,
+                                gesture_started_at=st.candidate_start_ts,
+                                confirmed_at=now_ts,
+                                hold_duration=held,
+                                clip_seconds=self.clip_duration_seconds,
+                                post_event_seconds=self.post_event_seconds,
+                                exclude_gesture_hold_from_clip=self.exclude_gesture_hold_from_clip,
                             )
+                            self.last_confirmed_event = {
+                                "cancha_id": self.cancha_id,
+                                "track_id": tid,
+                                "gesture_type": self.gesture_type,
+                                "confirmed_at": now_ts,
+                                "hold_duration": round(held, 2),
+                                "clip_seconds": self.clip_duration_seconds,
+                            }
+                            events.append(ev)
                         # Transition immediately to COOLDOWN after confirmation
                         st.state = "COOLDOWN"
                         st.cooldown_until = now_ts + self.cooldown_seconds
@@ -346,16 +377,42 @@ class GestureDetector:
 
         return events
 
-    def get_summary(self) -> dict:
+    def get_summary(self, now_ts: float | None = None) -> dict:
         states = {}
-        for tid, st in self.players.items():
+        players_diag = []
+        for tid in sorted(self.players.keys()):
+            st = self.players[tid]
             if st.state != "IDLE":
                 states[str(tid)] = st.state
+            held = 0.0
+            if st.state == "GESTURE_CANDIDATE" and st.candidate_start_ts is not None and now_ts is not None:
+                held = max(0.0, now_ts - st.candidate_start_ts)
+            cd_rem = 0.0
+            if st.state == "COOLDOWN" and now_ts is not None:
+                cd_rem = max(0.0, st.cooldown_until - now_ts)
+            players_diag.append({
+                "track_id": tid,
+                "state": st.state,
+                "left_raised": st.left_raised,
+                "right_raised": st.right_raised,
+                "held_seconds": round(held, 2),
+                "hold_target_seconds": self.hold_time_seconds,
+                "cooldown_remaining": round(cd_rem, 1),
+            })
+
+        confirmed_recent = False
+        if self.last_confirmed_event and now_ts is not None:
+            confirmed_recent = (now_ts - float(self.last_confirmed_event["confirmed_at"])) <= 8.0
+
         return {
             "enabled": self.enabled,
             "gesture_type": self.gesture_type,
             "hold_time_seconds": self.hold_time_seconds,
+            "keypoint_confidence_threshold": self.keypoint_confidence_threshold,
             "cooldown_seconds": self.cooldown_seconds,
             "total_confirmed": self.total_confirmed,
+            "confirmed_recent": confirmed_recent,
+            "last_confirmed": self.last_confirmed_event,
             "active_states": states,
+            "players": players_diag,
         }
