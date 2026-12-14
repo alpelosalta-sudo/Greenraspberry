@@ -172,7 +172,7 @@ def build_pre_filters(cfg: dict) -> list[str]:
     h_pct = max(1.0, min(100.0 - y_pct, float(cfg.get("crop_h_pct", 100))))
     if x_pct > 0 or y_pct > 0 or w_pct < 100 or h_pct < 100:
         vf_filters.append(
-            f"crop=iw*{w_pct/100:.4f}:ih*{h_pct/100:.4f}:iw*{x_pct/100:.4f}:ih*{y_pct/100:.4f}"
+            f"crop=trunc(iw*{w_pct/100:.4f}/2)*2:trunc(ih*{h_pct/100:.4f}/2)*2:iw*{x_pct/100:.4f}:ih*{y_pct/100:.4f}"
         )
     return vf_filters
 
@@ -453,6 +453,10 @@ class CaptureManager:
         self._stop_event.set()
         if self.vision is not None:
             self.vision.stop()
+        return self._stop_ffmpeg_only()
+
+    def _stop_ffmpeg_only(self) -> tuple[bool, str]:
+        self._stop_event.set()
         with self._lock:
             if self._process and self._process.poll() is None:
                 self.logger.info("Deteniendo proceso FFmpeg...")
@@ -461,8 +465,19 @@ class CaptureManager:
                     self._process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     self._process.kill()
+            if self._thread and self._thread.is_alive():
+                self._thread.join(timeout=3)
             self.status = "stopped"
         return True, "Captura detenida."
+
+    def restart_capture_if_running(self) -> bool:
+        """Restart FFmpeg capture buffer when crop/source config changes while running."""
+        if self.status not in ("running", "reconnecting"):
+            return False
+        self.logger.info("Reiniciando captura FFmpeg para aplicar cambios de video/recorte...")
+        self._stop_ffmpeg_only()
+        ok, _ = self.start()
+        return ok
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():

@@ -102,8 +102,11 @@ HTML_PAGE = """<!DOCTYPE html>
       <div id="diagLegend" style="font-size:0.8rem; color:#94a3b8; margin-top:6px; display:none;">
         Diagnóstico activo: <strong>Línea blanca en hombros</strong> = umbral de altura · <strong>Brazos verdes</strong> = brazo detectado arriba · <strong>Brazos naranjas</strong> = abajo · <strong>Rojo</strong> = baja confianza · <strong>Punto amarillo en pies</strong> = ancla ROI ocupación.
       </div>
-      <img id="aiLiveFeed" class="video-frame" alt="Video en vivo IA (Iniciá IA para ver bounding boxes, esqueleto y estado)" />
-      <div id="aiFeedPlaceholder" style="font-size:0.85rem; color:#94a3b8; margin-top:6px;">Iniciá la IA para ver el video en vivo con bounding boxes, esqueletos, IDs y estado de cada jugador.</div>
+      <img id="aiLiveFeed" class="video-frame" style="display:none;" alt="Video en vivo IA (bounding boxes, esqueleto y estado)" />
+      <div id="aiFeedPlaceholder" style="min-height:180px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; background:#020617; border:1px dashed #475569; border-radius:8px; margin-top:10px; padding:18px; text-align:center; color:#cbd5e1; font-size:0.9rem;">
+        <div>La IA está <strong>detenida</strong>. Iniciá la IA para ver el video en vivo con bounding boxes, esqueletos y diagnóstico.</div>
+        <button type="button" class="btn-save" onclick="control('ai/start')">Iniciar IA ahora</button>
+      </div>
 
       <div class="grid4">
         <div class="stat-box"><div class="stat-label">Ocupación Cancha</div><div id="statOcc" class="stat-val">UNOCCUPIED (0 ROI)</div></div>
@@ -155,12 +158,8 @@ HTML_PAGE = """<!DOCTYPE html>
           </select>
         </div>
         <div>
-          <label>Frecuencia IA (FPS)</label>
-          <select id="ai_inf_fps">
-            <option value="1">1 FPS (Recomendado Pi 5)</option>
-            <option value="2">2 FPS</option>
-            <option value="5">5 FPS</option>
-          </select>
+          <label>Frecuencia IA (FPS, acepta decimales)</label>
+          <input id="ai_inf_fps" type="number" min="0.1" max="30" step="0.1" placeholder="Ej: 1.5" />
         </div>
         <div>
           <label>Confianza mínima persona</label>
@@ -225,28 +224,44 @@ HTML_PAGE = """<!DOCTYPE html>
       </div>
 
       <hr style="border:0; border-top:1px solid #334155; margin:16px 0;" />
-      <h3 style="margin:0 0 6px; font-size:0.98rem;">Polígono de Zona Útil de la Cancha (ROI)</h3>
+      <h3 style="margin:0 0 6px; font-size:0.98rem;">Polígono Útil de la Cancha (IA) y Rectángulo de Recorte (Video Guardado)</h3>
       <div style="font-size:0.82rem; color:#94a3b8; margin-bottom:8px;">
-        Hacé clic sobre la imagen para marcar las esquinas útiles de la cancha (mínimo 3 puntos) y tocá <strong>Guardar Polígono</strong>.
+        Elegí el modo: en <strong>Polígono (verde)</strong> hacé clic para marcar la cancha para IA/ocupación; en <strong>Rectángulo (celeste)</strong> arrastrá para recortar el área del video que se guardará.
       </div>
       <div class="row" style="margin-top:0; margin-bottom:8px;">
-        <button type="button" class="btn-save" onclick="loadRoiFrame()">Cargar Frame para Polígono</button>
-        <button type="button" class="btn-muted" onclick="undoRoiPoint()">Deshacer Punto</button>
-        <button type="button" class="btn-muted" onclick="clearRoiPoints()">Limpiar</button>
-        <button type="button" class="btn-muted" onclick="resetRoiPolygon()">Resetear Cancha</button>
-        <button type="button" class="btn-start" onclick="saveRoiPolygon()">Guardar Polígono</button>
+        <button id="btnModePoly" type="button" class="btn-start" onclick="setStageMode('polygon')">Modo: Polígono (Verde)</button>
+        <button id="btnModeCrop" type="button" class="btn-muted" onclick="setStageMode('crop')">Modo: Rectángulo Recorte (Celeste)</button>
+        <label style="display:inline-flex; align-items:center; gap:6px; margin:0; color:#7dd3fc; cursor:pointer;">
+          <input id="vf_enabled_roi" type="checkbox" style="width:auto;" onchange="syncVfEnabled(this.checked)" />
+          Recortar video guardado (usa recuadro celeste)
+        </label>
       </div>
-      <div id="roiStage" style="position:relative; width:100%; max-width:720px; background:#020617; border:1px solid #475569; border-radius:8px; overflow:hidden; cursor:crosshair; user-select:none;">
-        <img id="roiFrameImg" alt="Frame para polígono" style="display:none; width:100%; height:auto; pointer-events:none;" />
+      <div class="row" style="margin-top:0; margin-bottom:8px;">
+        <button type="button" class="btn-save" onclick="loadRoiFrame()">Cargar Frame</button>
+        <button type="button" class="btn-muted" onclick="undoRoiPoint()">Deshacer Punto</button>
+        <button type="button" class="btn-muted" onclick="clearRoiPoints()">Limpiar Polígono</button>
+        <button type="button" class="btn-muted" onclick="resetRoiPolygon()">Resetear Polígono</button>
+        <button type="button" class="btn-muted" onclick="resetCropRect()">Resetear Recorte 100%</button>
+        <button type="button" class="btn-start" onclick="saveRoiAndCrop()">Guardar Polígono y Recorte</button>
+      </div>
+      <div id="roiStage" style="position:relative; width:100%; max-width:720px; background:#020617; border:1px solid #475569; border-radius:8px; overflow:hidden; cursor:crosshair; user-select:none; touch-action:none;">
+        <img id="roiFrameImg" alt="Frame para polígono y recorte" draggable="false" style="display:none; width:100%; height:auto; pointer-events:none;" />
         <div id="roiPlaceholder" style="min-height:140px; display:flex; align-items:center; justify-content:center; padding:18px; text-align:center; color:#94a3b8; font-size:0.84rem;">
-          Tocá "Cargar Frame para Polígono" para dibujar el área útil de la cancha.
+          Tocá "Cargar Frame" para dibujar el polígono útil de la cancha y el rectángulo de recorte.
         </div>
         <svg id="roiSvg" viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute; inset:0; width:100%; height:100%; pointer-events:none;">
-          <polygon id="roiPolyShape" points="" fill="rgba(34,197,94,0.22)" stroke="#22c55e" stroke-width="0.6" />
+          <polygon id="roiPolyShape" points="" fill="rgba(34,197,94,0.20)" stroke="#22c55e" stroke-width="0.6" />
           <g id="roiVerticesGroup"></g>
         </svg>
+        <div id="stageCropBox" class="crop-box" style="display:none; border-color:#38bdf8; box-shadow:none; background:rgba(56,189,248,0.10); pointer-events:none;">
+          <div class="crop-handle handle-nw" data-handle="nw" style="background:#38bdf8; border-color:#082f49;"></div>
+          <div class="crop-handle handle-ne" data-handle="ne" style="background:#38bdf8; border-color:#082f49;"></div>
+          <div class="crop-handle handle-sw" data-handle="sw" style="background:#38bdf8; border-color:#082f49;"></div>
+          <div class="crop-handle handle-se" data-handle="se" style="background:#38bdf8; border-color:#082f49;"></div>
+        </div>
       </div>
       <div id="roiReadout" style="font-size:0.8rem; color:#86efac; margin-top:6px;"></div>
+      <div id="cropReadout" style="font-size:0.8rem; color:#7dd3fc; margin-top:4px;"></div>
     </div>
 
     <div class="card">
@@ -332,14 +347,14 @@ HTML_PAGE = """<!DOCTYPE html>
         <summary style="cursor:pointer; font-weight:600; color:#cbd5e1;">Opcional: Reencuadre, Lente y Logo (usa más CPU)</summary>
         <div style="margin-top:10px;">
           <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#e2e8f0;">
-            <input id="vf_enabled" type="checkbox" style="width:auto;" />
+            <input id="vf_enabled" type="checkbox" style="width:auto;" onchange="syncVfEnabled(this.checked)" />
             Activar Reencuadre / Corrección de Lente
           </label>
           <div class="grid2" style="margin-top:8px;">
-            <div><label>Posición X (%)</label><input id="crop_x_pct" type="number" min="0" max="99" step="1" /></div>
-            <div><label>Posición Y (%)</label><input id="crop_y_pct" type="number" min="0" max="99" step="1" /></div>
-            <div><label>Ancho (%)</label><input id="crop_w_pct" type="number" min="1" max="100" step="1" /></div>
-            <div><label>Alto (%)</label><input id="crop_h_pct" type="number" min="1" max="100" step="1" /></div>
+            <div><label>Posición X (%)</label><input id="crop_x_pct" type="number" min="0" max="99" step="1" oninput="renderCropOverlay()" /></div>
+            <div><label>Posición Y (%)</label><input id="crop_y_pct" type="number" min="0" max="99" step="1" oninput="renderCropOverlay()" /></div>
+            <div><label>Ancho (%)</label><input id="crop_w_pct" type="number" min="1" max="100" step="1" oninput="renderCropOverlay()" /></div>
+            <div><label>Alto (%)</label><input id="crop_h_pct" type="number" min="1" max="100" step="1" oninput="renderCropOverlay()" /></div>
             <div><label>Lente k1</label><input id="lens_k1" type="number" min="-0.5" max="0.5" step="0.02" /></div>
             <div><label>Escala (solo si activás reencuadre o logo)</label><select id="output_scale"><option value="original">Original (mantiene 1080p nativo)</option><option value="1280x720">1280x720 (720p)</option><option value="1920x1080">1920x1080 (1080p)</option></select></div>
           </div>
@@ -427,7 +442,7 @@ HTML_PAGE = """<!DOCTYPE html>
       const o = cfg.occupancy || {};
       document.getElementById('ai_pose_model').value = m.pose_model || 'yolo11n-pose.pt';
       document.getElementById('ai_input_size').value = String(m.input_size || 640);
-      document.getElementById('ai_inf_fps').value = String(Math.round(Number(inf.fps || 1)));
+      document.getElementById('ai_inf_fps').value = Number(inf.fps ?? 1);
       document.getElementById('ai_person_conf').value = m.person_confidence ?? 0.20;
       document.getElementById('ai_filter_roi').checked = m.filter_to_roi !== false;
       document.getElementById('ai_crop_roi').checked = !!m.crop_to_roi;
@@ -499,10 +514,12 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('rtsp_url').value = cfg.rtsp_url || '';
       document.getElementById('audio_mode').value = cfg.audio_mode || 'camera';
       document.getElementById('vf_enabled').checked = !!cfg.vf_enabled;
+      document.getElementById('vf_enabled_roi').checked = !!cfg.vf_enabled;
       document.getElementById('crop_x_pct').value = cfg.crop_x_pct ?? 0;
       document.getElementById('crop_y_pct').value = cfg.crop_y_pct ?? 0;
       document.getElementById('crop_w_pct').value = cfg.crop_w_pct ?? 100;
       document.getElementById('crop_h_pct').value = cfg.crop_h_pct ?? 100;
+      renderCropOverlay();
       document.getElementById('lens_k1').value = cfg.lens_k1 ?? 0;
       document.getElementById('output_scale').value = cfg.output_scale || 'original';
       document.getElementById('logo_enabled').checked = !!cfg.logo_enabled;
@@ -651,7 +668,8 @@ HTML_PAGE = """<!DOCTYPE html>
       streamRunning = !!ai.running;
       badge.textContent = streamRunning ? 'activa' : 'detenida';
       badge.className = 'badge ' + (streamRunning ? 'running' : 'stopped');
-      ph.style.display = streamRunning ? 'none' : 'block';
+      ph.style.display = streamRunning ? 'none' : 'flex';
+      feed.style.display = streamRunning ? 'block' : 'none';
       if (streamRunning && !wasRunning) reconnectVideoFeed();
       if (!streamRunning && wasRunning) feed.removeAttribute('src');
 
@@ -732,6 +750,65 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     let roiPoints = [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]];
+    let stageMode = 'polygon'; // 'polygon' | 'crop'
+
+    function setStageMode(mode) {
+      stageMode = mode === 'crop' ? 'crop' : 'polygon';
+      document.getElementById('btnModePoly').className = stageMode === 'polygon' ? 'btn-start' : 'btn-muted';
+      document.getElementById('btnModeCrop').className = stageMode === 'crop' ? 'btn-save' : 'btn-muted';
+      const box = document.getElementById('stageCropBox');
+      box.style.pointerEvents = stageMode === 'crop' ? 'auto' : 'none';
+      box.style.opacity = stageMode === 'crop' ? '1' : '0.65';
+    }
+
+    function syncVfEnabled(checked) {
+      document.getElementById('vf_enabled').checked = !!checked;
+      document.getElementById('vf_enabled_roi').checked = !!checked;
+      renderCropOverlay();
+    }
+
+    function getCropState() {
+      const x = Math.max(0, Math.min(99, Math.round(Number(document.getElementById('crop_x_pct').value || 0))));
+      const y = Math.max(0, Math.min(99, Math.round(Number(document.getElementById('crop_y_pct').value || 0))));
+      const w = Math.max(1, Math.min(100 - x, Math.round(Number(document.getElementById('crop_w_pct').value || 100))));
+      const h = Math.max(1, Math.min(100 - y, Math.round(Number(document.getElementById('crop_h_pct').value || 100))));
+      return { x, y, w, h };
+    }
+
+    function setCropState(x, y, w, h) {
+      x = Math.max(0, Math.min(99, Math.round(x)));
+      y = Math.max(0, Math.min(99, Math.round(y)));
+      w = Math.max(1, Math.min(100 - x, Math.round(w)));
+      h = Math.max(1, Math.min(100 - y, Math.round(h)));
+      document.getElementById('crop_x_pct').value = x;
+      document.getElementById('crop_y_pct').value = y;
+      document.getElementById('crop_w_pct').value = w;
+      document.getElementById('crop_h_pct').value = h;
+      if (x > 0 || y > 0 || w < 100 || h < 100) {
+        document.getElementById('vf_enabled').checked = true;
+        document.getElementById('vf_enabled_roi').checked = true;
+      }
+      renderCropOverlay();
+    }
+
+    function resetCropRect() {
+      setCropState(0, 0, 100, 100);
+      syncVfEnabled(false);
+    }
+
+    function renderCropOverlay() {
+      const { x, y, w, h } = getCropState();
+      const box = document.getElementById('stageCropBox');
+      const imgLoaded = document.getElementById('roiFrameImg').style.display !== 'none';
+      box.style.display = imgLoaded ? 'block' : 'none';
+      box.style.left = x + '%';
+      box.style.top = y + '%';
+      box.style.width = w + '%';
+      box.style.height = h + '%';
+      const activeTxt = document.getElementById('vf_enabled').checked ? 'ACTIVO' : 'desactivado';
+      document.getElementById('cropReadout').textContent =
+        `Rectángulo recorte video (${activeTxt}): X=${x}% · Y=${y}% · Ancho=${w}% · Alto=${h}%`;
+    }
 
     function renderRoiOverlay() {
       const poly = document.getElementById('roiPolyShape');
@@ -759,7 +836,7 @@ HTML_PAGE = """<!DOCTYPE html>
         t.textContent = `P${idx + 1}`;
         grp.appendChild(t);
       });
-      readout.textContent = `Polígono (${roiPoints.length} vértices): ` + roiPoints.map(p => `[${p[0].toFixed(2)}, ${p[1].toFixed(2)}]`).join(' ');
+      readout.textContent = `Polígono IA (${roiPoints.length} vértices): ` + roiPoints.map(p => `[${p[0].toFixed(2)}, ${p[1].toFixed(2)}]`).join(' ');
     }
 
     async function loadRoiFrame() {
@@ -777,6 +854,7 @@ HTML_PAGE = """<!DOCTYPE html>
         ph.style.display = 'none';
         img.style.display = 'block';
         renderRoiOverlay();
+        renderCropOverlay();
       };
       img.src = URL.createObjectURL(blob);
     }
@@ -796,12 +874,14 @@ HTML_PAGE = """<!DOCTYPE html>
       renderRoiOverlay();
     }
 
-    async function saveRoiPolygon() {
+    async function saveRoiAndCrop() {
       if (roiPoints.length < 3) {
         alert('Marcá al menos 3 puntos sobre la imagen para formar el polígono.');
         return;
       }
-      const res = await fetch('/api/ai/config', {
+      const crop = getCropState();
+      const vfActive = document.getElementById('vf_enabled').checked;
+      await fetch('/api/ai/config', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -809,19 +889,93 @@ HTML_PAGE = """<!DOCTYPE html>
           roi_polygon: roiPoints
         })
       });
-      const data = await res.json();
-      alert(data.message || 'Polígono guardado.');
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          vf_enabled: vfActive,
+          crop_x_pct: crop.x,
+          crop_y_pct: crop.y,
+          crop_w_pct: crop.w,
+          crop_h_pct: crop.h
+        })
+      });
+      alert('Polígono y rectángulo de recorte guardados (y aplicados al buffer si estaba activo).');
     }
 
-    document.getElementById('roiStage').addEventListener('click', (ev) => {
-      const img = document.getElementById('roiFrameImg');
-      if (img.style.display === 'none') return;
-      const rect = ev.currentTarget.getBoundingClientRect();
-      const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
-      const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
-      roiPoints.push([Number(nx.toFixed(4)), Number(ny.toFixed(4))]);
-      renderRoiOverlay();
-    });
+    (function initStageInteraction() {
+      const stage = document.getElementById('roiStage');
+      const box = document.getElementById('stageCropBox');
+      let dragState = null;
+
+      function pointerToPct(ev) {
+        const rect = stage.getBoundingClientRect();
+        return {
+          px: Math.max(0, Math.min(100, ((ev.clientX - rect.left) / rect.width) * 100)),
+          py: Math.max(0, Math.min(100, ((ev.clientY - rect.top) / rect.height) * 100))
+        };
+      }
+
+      stage.addEventListener('pointerdown', (ev) => {
+        if (document.getElementById('roiFrameImg').style.display === 'none') return;
+        const { px, py } = pointerToPct(ev);
+        if (stageMode === 'polygon') {
+          roiPoints.push([Number((px / 100).toFixed(4)), Number((py / 100).toFixed(4))]);
+          renderRoiOverlay();
+          return;
+        }
+        const cur = getCropState();
+        const handle = ev.target && ev.target.dataset ? ev.target.dataset.handle : null;
+        if (handle) {
+          dragState = { mode: 'resize', handle, startPx: px, startPy: py, orig: cur };
+        } else if (ev.target === box && !(cur.w >= 99 && cur.h >= 99)) {
+          dragState = { mode: 'move', startPx: px, startPy: py, orig: cur };
+        } else {
+          dragState = { mode: 'draw', startPx: px, startPy: py };
+          setCropState(px, py, 1, 1);
+        }
+        stage.setPointerCapture(ev.pointerId);
+        ev.preventDefault();
+      });
+
+      stage.addEventListener('pointermove', (ev) => {
+        if (!dragState) return;
+        const { px, py } = pointerToPct(ev);
+        if (dragState.mode === 'draw') {
+          setCropState(
+            Math.min(dragState.startPx, px),
+            Math.min(dragState.startPy, py),
+            Math.max(2, Math.abs(px - dragState.startPx)),
+            Math.max(2, Math.abs(py - dragState.startPy))
+          );
+        } else if (dragState.mode === 'move') {
+          setCropState(
+            Math.max(0, Math.min(100 - dragState.orig.w, dragState.orig.x + px - dragState.startPx)),
+            Math.max(0, Math.min(100 - dragState.orig.h, dragState.orig.y + py - dragState.startPy)),
+            dragState.orig.w,
+            dragState.orig.h
+          );
+        } else {
+          let left = dragState.orig.x;
+          let top = dragState.orig.y;
+          let right = dragState.orig.x + dragState.orig.w;
+          let bottom = dragState.orig.y + dragState.orig.h;
+          if (dragState.handle.includes('w')) left = Math.min(right - 2, Math.max(0, px));
+          if (dragState.handle.includes('e')) right = Math.max(left + 2, Math.min(100, px));
+          if (dragState.handle.includes('n')) top = Math.min(bottom - 2, Math.max(0, py));
+          if (dragState.handle.includes('s')) bottom = Math.max(top + 2, Math.min(100, py));
+          setCropState(left, top, right - left, bottom - top);
+        }
+      });
+
+      function endDrag(ev) {
+        if (!dragState) return;
+        dragState = null;
+        if (stage.hasPointerCapture(ev.pointerId)) stage.releasePointerCapture(ev.pointerId);
+      }
+      stage.addEventListener('pointerup', endDrag);
+      stage.addEventListener('pointercancel', endDrag);
+    })();
 
     loadConfig();
     loadAIConfig();
@@ -959,6 +1113,17 @@ class Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(length).decode("utf-8")
             updates = json.loads(raw)
             cfg = load_config()
+            capture_restart_keys = {
+                "source_mode", "local_video_path", "rtsp_url", "audio_mode",
+                "vf_enabled", "crop_x_pct", "crop_y_pct", "crop_w_pct", "crop_h_pct",
+                "lens_k1", "output_scale", "logo_enabled", "logo_path",
+                "logo_x_pct", "logo_y_pct", "logo_scale_pct", "logo_rotate",
+                "replay_enabled", "replay_segment_time", "replay_segment_wrap",
+            }
+            need_restart = any(
+                key in updates and updates[key] != cfg.get(key)
+                for key in capture_restart_keys
+            )
             for key in (
                 "cancha_id", "timezone", "auto_start",
                 "source_mode", "local_video_path", "rtsp_url", "audio_mode",
@@ -983,7 +1148,9 @@ class Handler(BaseHTTPRequestHandler):
                 cams[0]["rtsp_url"] = cfg.get("rtsp_url", "")
                 save_yaml_config(yaml_cfg)
             manager.replay.sync_gpio_monitor()
-            self._send_json(200, {"ok": True, "message": "Configuración guardada."})
+            restarted = manager.restart_capture_if_running() if need_restart else False
+            msg = "Configuración guardada y captura reiniciada." if restarted else "Configuración guardada."
+            self._send_json(200, {"ok": True, "message": msg})
         else:
             self._send_json(404, {"error": "Not found"})
 

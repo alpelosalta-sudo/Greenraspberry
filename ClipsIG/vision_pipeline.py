@@ -44,7 +44,7 @@ def create_bytetrack(tracking_cfg: dict[str, Any], inference_fps: float):
     min_iou = float(tracking_cfg.get("minimum_iou_threshold", 0.1))
     min_frames = max(1, int(tracking_cfg.get("minimum_consecutive_frames", 1)))
     high_conf = float(tracking_cfg.get("high_conf_det_threshold", 0.35))
-    fps = max(0.5, float(inference_fps))
+    fps = max(0.1, float(inference_fps))
 
     if hasattr(sv, "ByteTrack"):
         return sv.ByteTrack(
@@ -194,7 +194,7 @@ class CourtAIWorker:
         self.crop_to_roi = bool(models_cfg.get("crop_to_roi", False))
         self.filter_to_roi = bool(models_cfg.get("filter_to_roi", True))
         self.device = str(models_cfg.get("device", "cpu"))
-        self.inference_fps = max(0.5, float(inf_cfg.get("fps", 1.0)))
+        self.inference_fps = max(0.1, float(inf_cfg.get("fps", 1.0)))
 
         self.tracker = create_bytetrack(
             {
@@ -277,7 +277,7 @@ class CourtAIWorker:
             self.crop_to_roi = bool(models_cfg["crop_to_roi"])
         if "filter_to_roi" in models_cfg:
             self.filter_to_roi = bool(models_cfg["filter_to_roi"])
-        self.inference_fps = max(0.5, float(inf_cfg.get("fps", self.inference_fps)))
+        self.inference_fps = max(0.1, float(inf_cfg.get("fps", self.inference_fps)))
 
         self.gesture_detector.apply_config(gst_cfg)
         if "enabled" in occ_cfg:

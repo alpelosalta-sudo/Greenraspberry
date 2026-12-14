@@ -1,6 +1,6 @@
 models:
   detection_model: yolo26n.pt
-  pose_model: yolo26n-pose.pt
+  pose_model: yolo11n-pose.pt
   backend: auto
   input_size: 960
   person_confidence: 0.1
@@ -9,7 +9,7 @@ models:
   filter_to_roi: true
   device: cpu
 inference:
-  fps: 2
+  fps: 0.5
 tracking:
   tracker: bytetrack
   track_activation_threshold: 0.25
@@ -19,7 +19,7 @@ tracking:
   high_conf_det_threshold: 0.35
 gesture:
   enabled: true
-  gesture_type: one_arm
+  gesture_type: both_arms
   hold_time_seconds: 3
   keypoint_confidence_threshold: 0.1
   cooldown_seconds: 30
