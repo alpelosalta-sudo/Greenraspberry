@@ -8,7 +8,7 @@ import supervision as sv
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from config_loader import load_yaml_config  # noqa: E402
+from config_loader import derive_hikvision_substream_url, load_yaml_config, resolve_camera_ai_source  # noqa: E402
 from gesture_detector import (  # noqa: E402
     LEFT_ELBOW,
     LEFT_HIP,
@@ -180,6 +180,21 @@ class AIPipelineTests(unittest.TestCase):
         poly = scale_roi_polygon([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]], 1000, 1000)
         self.assertTrue(point_in_polygon(500, 500, poly))
         self.assertFalse(point_in_polygon(50, 500, poly))
+
+    def test_hikvision_substream_auto_derivation_for_ai(self) -> None:
+        main_url = "rtsp://admin:pass123@192.168.1.224:554/Streaming/Channels/101"
+        self.assertEqual(
+            derive_hikvision_substream_url(main_url),
+            "rtsp://admin:pass123@192.168.1.224:554/Streaming/Channels/102",
+        )
+        self.assertEqual(
+            resolve_camera_ai_source({"source_mode": "rtsp", "rtsp_url": main_url, "ai_rtsp_url": ""}),
+            "rtsp://admin:pass123@192.168.1.224:554/Streaming/Channels/102",
+        )
+        self.assertEqual(
+            resolve_camera_ai_source({"source_mode": "rtsp", "rtsp_url": main_url, "ai_rtsp_url": main_url}),
+            main_url,
+        )
 
 
 if __name__ == "__main__":

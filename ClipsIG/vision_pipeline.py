@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
+import sys
 import threading
 import time
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -110,8 +113,20 @@ class ModelRegistry:
         key = (resolved, backend)
         with self._lock:
             if key not in self._models:
+                if sys.platform.startswith("linux"):
+                    try:
+                        import torch  # type: ignore
+
+                        torch.set_num_threads(max(1, min(2, (os.cpu_count() or 2))))
+                    except Exception:
+                        pass
+                    try:
+                        cv2.setNumThreads(2)
+                    except Exception:
+                        pass
                 self.logger.info("Cargando modelo YOLO en memoria: %s", resolved)
                 model = YOLO(resolved)
+                self.logger.info("Modelo YOLO listo en memoria: %s", resolved)
                 self._models[key] = (model, threading.Lock())
             return self._models[key]
 
@@ -316,22 +331,60 @@ class CourtAIWorker:
             self._ai_thread.join(timeout=3)
         self.occupancy.close_active_session(end_ts=time.monotonic())
 
+    @staticmethod
+    def _mask_url(source: str) -> str:
+        if "://" not in source:
+            return source
+        try:
+            parsed = urlsplit(source)
+            if parsed.password:
+                return source.replace(f":{parsed.password}@", ":***@", 1)
+        except ValueError:
+            pass
+        return source
+
     def _capture_loop(self) -> None:
         source = resolve_camera_ai_source(self.cam_cfg, BASE_DIR)
+        fallback_source = str(self.cam_cfg.get("rtsp_url", "") or "").strip()
         is_local = str(self.cam_cfg.get("source_mode", "local_file")).lower() == "local_file"
+        consecutive_open_failures = 0
+
+        if not is_local:
+            os.environ.setdefault(
+                "OPENCV_FFMPEG_CAPTURE_OPTIONS",
+                "rtsp_transport;tcp|stimeout;5000000|fflags;nobuffer|flags;low_delay",
+            )
 
         while not self._stop_event.is_set():
-            cap = cv2.VideoCapture(source)
+            active_src = source
+            if not is_local and fallback_source and source != fallback_source and consecutive_open_failures >= 2:
+                active_src = fallback_source
+
+            if not is_local and hasattr(cv2, "CAP_FFMPEG"):
+                cap = cv2.VideoCapture(active_src, cv2.CAP_FFMPEG)
+            else:
+                cap = cv2.VideoCapture(active_src)
             if not cap.isOpened():
-                self.last_error = f"No se pudo abrir fuente IA: {source}"
+                consecutive_open_failures += 1
+                self.last_error = f"No se pudo abrir fuente IA: {self._mask_url(active_src)}"
                 self.logger.warning("Cancha %s: %s", self.cancha_id, self.last_error)
                 if self._stop_event.wait(3.0):
                     break
                 continue
 
+            consecutive_open_failures = 0
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
+            if not is_local:
+                self.logger.info("Fuente IA conectada Cancha %s: %s", self.cancha_id, self._mask_url(active_src))
+
             fps = cap.get(cv2.CAP_PROP_FPS)
             frame_interval = (1.0 / fps) if (is_local and fps and 1.0 <= fps <= 120.0) else 0.0
             last_read_ts = time.monotonic()
+            last_retrieve_ts = 0.0
+            max_capture_width = 1280
 
             try:
                 total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
@@ -341,13 +394,29 @@ class CourtAIWorker:
                         cap.set(cv2.CAP_PROP_POS_FRAMES, target_idx)
                         self._seek_pct_request = None
 
-                    ok, frame = cap.read()
-                    if not ok:
-                        if is_local:
+                    if is_local:
+                        ok, frame = cap.read()
+                        if not ok:
                             cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                             continue
-                        self.perf.record_capture_frame(dropped=1)
-                        break
+                    else:
+                        if not cap.grab():
+                            self.perf.record_capture_frame(dropped=1)
+                            break
+                        now_grab = time.monotonic()
+                        retrieve_interval = 1.0 / max(2.0, min(6.0, self.inference_fps * 2.0))
+                        if (now_grab - last_retrieve_ts) < retrieve_interval:
+                            self.perf.record_capture_frame(dropped=0, now_ts=now_grab)
+                            continue
+                        ok, frame = cap.retrieve()
+                        if not ok or frame is None:
+                            self.perf.record_capture_frame(dropped=1)
+                            break
+                        last_retrieve_ts = now_grab
+
+                    if frame.shape[1] > max_capture_width:
+                        new_h = max(2, int(round(frame.shape[0] * (max_capture_width / float(frame.shape[1])))))
+                        frame = cv2.resize(frame, (max_capture_width, new_h), interpolation=cv2.INTER_AREA)
 
                     now = time.monotonic()
                     with self._frame_lock:

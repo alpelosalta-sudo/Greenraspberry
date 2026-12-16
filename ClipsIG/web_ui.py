@@ -300,10 +300,12 @@ HTML_PAGE = """<!DOCTYPE html>
       </select>
       <label>Ruta del Video Local (para pruebas)</label>
       <input id="local_video_path" type="text" placeholder="ejemplo.mp4" />
-      <label>RTSP URL (Hikvision)</label>
+      <label>RTSP URL (Hikvision - grabación)</label>
       <input id="rtsp_url" type="text" placeholder="rtsp://admin:PASSWORD@192.168.1.64:554/Streaming/Channels/101" />
+      <label>RTSP URL solo para IA (opcional — vacío usa automático /Channels/102)</label>
+      <input id="ai_rtsp_url" type="text" placeholder="Dejar vacío para usar sub-stream /Streaming/Channels/102 en IA" />
       <div style="font-size:0.78rem; color:#94a3b8; margin-top:4px;">
-        <strong>Calidad 1080p:</strong> usá <code>/Streaming/Channels/101</code> (Main Stream configurado a 1920×1080 H.264 en tu cámara Hikvision) y dejá Reencuadre desactivado: los clips se guardan en 1080p nativo sin consumir CPU.
+        <strong>Calidad 1080p:</strong> usá <code>/Streaming/Channels/101</code> para grabar clips en alta calidad sin recodificar CPU, y dejá la URL IA vacía (usa sub-stream <code>/Channels/102</code>) para evitar tildes en Raspberry Pi.
       </div>
       <label>Modo de Audio</label>
       <select id="audio_mode">
@@ -447,9 +449,12 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('ai_filter_roi').checked = m.filter_to_roi !== false;
       document.getElementById('ai_crop_roi').checked = !!m.crop_to_roi;
       const cams = cfg.cameras || [];
-      if (cams.length && Array.isArray(cams[0].roi_polygon)) {
-        roiPoints = cams[0].roi_polygon.map(p => [Number(p[0]), Number(p[1])]);
-        renderRoiOverlay();
+      if (cams.length) {
+        document.getElementById('ai_rtsp_url').value = cams[0].ai_rtsp_url || '';
+        if (Array.isArray(cams[0].roi_polygon)) {
+          roiPoints = cams[0].roi_polygon.map(p => [Number(p[0]), Number(p[1])]);
+          renderRoiOverlay();
+        }
       }
       document.getElementById('quick_gesture_toggle').checked = g.enabled !== false;
       document.getElementById('gst_type').value = g.gesture_type || 'both_arms';
@@ -553,6 +558,7 @@ HTML_PAGE = """<!DOCTYPE html>
         source_mode: document.getElementById('source_mode').value,
         local_video_path: document.getElementById('local_video_path').value.trim() || 'ejemplo.mp4',
         rtsp_url: document.getElementById('rtsp_url').value,
+        ai_rtsp_url: document.getElementById('ai_rtsp_url').value.trim(),
         audio_mode: document.getElementById('audio_mode').value,
         vf_enabled: document.getElementById('vf_enabled').checked,
         crop_x_pct: Number(document.getElementById('crop_x_pct').value || 0),
@@ -1039,7 +1045,7 @@ class Handler(BaseHTTPRequestHandler):
                         )
                         self.wfile.write(header + jpeg + b"\r\n")
                         self.wfile.flush()
-                    time.sleep(0.08)
+                    time.sleep(0.25)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
         elif parsed.path == "/api/logo":
@@ -1146,6 +1152,8 @@ class Handler(BaseHTTPRequestHandler):
                 cams[0]["source_mode"] = cfg.get("source_mode", "local_file")
                 cams[0]["local_video_path"] = cfg.get("local_video_path", "ejemplo.mp4")
                 cams[0]["rtsp_url"] = cfg.get("rtsp_url", "")
+                if "ai_rtsp_url" in updates:
+                    cams[0]["ai_rtsp_url"] = str(updates["ai_rtsp_url"] or "").strip()
                 save_yaml_config(yaml_cfg)
             manager.replay.sync_gpio_monitor()
             restarted = manager.restart_capture_if_running() if need_restart else False

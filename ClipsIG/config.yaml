@@ -2,7 +2,7 @@ models:
   detection_model: yolo26n.pt
   pose_model: yolo11n-pose.pt
   backend: auto
-  input_size: 960
+  input_size: 640
   person_confidence: 0.1
   max_expected_players: 4
   crop_to_roi: true

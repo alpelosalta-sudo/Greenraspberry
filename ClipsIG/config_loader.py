@@ -126,12 +126,32 @@ def save_yaml_config(cfg: dict[str, Any], path: Path | str | None = None) -> Non
     )
 
 
+def derive_hikvision_substream_url(rtsp_url: str) -> str:
+    """Map Hikvision main stream '/Streaming/Channels/X01' to lightweight substream 'X02'."""
+    cleaned = (rtsp_url or "").strip()
+    if not cleaned:
+        return ""
+    import re
+    return re.sub(
+        r"(/Streaming/Channels/\d+)01(\b|[/?#])",
+        r"\g<1>02\2",
+        cleaned,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+
+
 def resolve_camera_ai_source(cam_cfg: dict[str, Any], base_dir: Path = BASE_DIR) -> str:
     """Return the video path or RTSP URL to use for AI inference on a court."""
     mode = str(cam_cfg.get("source_mode", "local_file")).strip().lower()
     if mode == "rtsp":
         ai_rtsp = str(cam_cfg.get("ai_rtsp_url", "") or "").strip()
-        return ai_rtsp or str(cam_cfg.get("rtsp_url", "") or "").strip()
+        if ai_rtsp:
+            return ai_rtsp
+        main_rtsp = str(cam_cfg.get("rtsp_url", "") or "").strip()
+        if bool(cam_cfg.get("prefer_substream_for_ai", True)):
+            return derive_hikvision_substream_url(main_rtsp)
+        return main_rtsp
 
     local_raw = str(cam_cfg.get("local_video_path", "ejemplo.mp4") or "ejemplo.mp4").strip()
     candidate = Path(local_raw)
