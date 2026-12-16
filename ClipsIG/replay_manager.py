@@ -193,6 +193,7 @@ def extract_recent_clip(
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                "-nostdin",
                 "-y",
                 "-f",
                 "concat",
@@ -215,11 +216,13 @@ def extract_recent_clip(
         seek_start = max(0.0, clip_end - float(seconds))
         extract_len = max(0.5, clip_end - seek_start)
 
+        temp_output = tmp_dir / "clip.mp4"
         cut_cmd = [
             ffmpeg_bin,
             "-hide_banner",
             "-loglevel",
             "error",
+            "-nostdin",
             "-y",
             "-ss",
             f"{seek_start:.2f}",
@@ -235,7 +238,7 @@ def extract_recent_clip(
             "make_zero",
             "-movflags",
             "+faststart",
-            str(output_path),
+            str(temp_output),
         ])
 
         subprocess.run(
@@ -244,7 +247,9 @@ def extract_recent_clip(
             capture_output=True,
             timeout=30,
         )
-        return probe_duration_seconds(output_path, ffmpeg_bin=ffmpeg_bin)
+        duration = probe_duration_seconds(temp_output, ffmpeg_bin=ffmpeg_bin)
+        shutil.move(str(temp_output), str(output_path))
+        return duration
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 

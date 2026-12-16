@@ -13,33 +13,35 @@ COPY_SETTS_BSF = (
 )
 
 
+def _run_ffmpeg_probe(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
+    """Run a short FFmpeg capability probe, returning None on invocation failure."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+
+
 @lru_cache(maxsize=8)
 def supports_input_thread_queue_size(ffmpeg_bin: str = "ffmpeg") -> bool:
     """Return True if ffmpeg accepts -thread_queue_size as an input option (removed in FFmpeg 9+)."""
-    try:
-        result = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-thread_queue_size",
-                "1024",
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=r=8000:cl=mono",
-                "-t",
-                "0.01",
-                "-f",
-                "null",
-                "-",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except Exception:
+    result = _run_ffmpeg_probe([
+        ffmpeg_bin,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-thread_queue_size",
+        "1024",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=r=8000:cl=mono",
+        "-t",
+        "0.01",
+        "-f",
+        "null",
+        "-",
+    ])
+    if result is None:
         return True
     if "cannot be applied to input" in (result.stderr or ""):
         return False
@@ -49,18 +51,28 @@ def supports_input_thread_queue_size(ffmpeg_bin: str = "ffmpeg") -> bool:
 @lru_cache(maxsize=8)
 def supports_bsf_setts(ffmpeg_bin: str = "ffmpeg") -> bool:
     """Return True if ffmpeg supports the setts bitstream filter."""
-    try:
-        result = subprocess.run(
-            [ffmpeg_bin, "-hide_banner", "-bsfs"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode != 0:
-            return True
-        return any("setts" in line.split() for line in (result.stdout or "").splitlines())
-    except Exception:
+    result = _run_ffmpeg_probe([ffmpeg_bin, "-hide_banner", "-bsfs"])
+    if result is None or result.returncode != 0:
         return True
+    return any("setts" in line.split() for line in (result.stdout or "").splitlines())
+
+
+@lru_cache(maxsize=8)
+def supports_zscale(ffmpeg_bin: str = "ffmpeg") -> bool:
+    """Return True if ffmpeg was built with the zscale (libzimg) filter."""
+    result = _run_ffmpeg_probe([ffmpeg_bin, "-hide_banner", "-filters"])
+    if result is None or result.returncode != 0:
+        return False
+    return any("zscale" in line.split() for line in (result.stdout or "").splitlines())
+
+
+@lru_cache(maxsize=8)
+def supports_fps_mode(ffmpeg_bin: str = "ffmpeg") -> bool:
+    """Return True if ffmpeg supports -fps_mode (FFmpeg 5.1+, replacing -vsync)."""
+    result = _run_ffmpeg_probe([ffmpeg_bin, "-hide_banner", "-h", "long"])
+    if result is None or result.returncode != 0:
+        return True
+    return "-fps_mode" in (result.stdout or "")
 
 
 def build_rtsp_input_args(rtsp_url: str, ffmpeg_bin: str | None = None) -> list[str]:
@@ -114,9 +126,16 @@ def build_scale_filters(
     height: int,
     pix_fmt: str = "yuv420p",
     include_pix_fmt: bool = True,
+    *,
+    ffmpeg_bin: str = "ffmpeg",
 ) -> list[str]:
     """Build optional scaling/padding filters with normalized timestamps."""
     filters: list[str] = []
+    needs_swscale = width > 0 or not include_pix_fmt or pix_fmt != "yuv420p"
+    use_zscale = needs_swscale and supports_zscale(ffmpeg_bin)
+    if use_zscale and pix_fmt == "yuv420p":
+        filters.extend(["zscale=range=limited", "format=yuv420p"])
+
     if width > 0 and height > 0:
         filters.extend([
             f"scale={width}:{height}:force_original_aspect_ratio=decrease",
@@ -125,12 +144,16 @@ def build_scale_filters(
         ])
     elif width > 0:
         filters.append(f"scale={width}:-2:flags=fast_bilinear")
-    filters.extend([
-        "setpts=PTS-STARTPTS",
-        "scale=in_range=full:out_range=tv",
-    ])
-    if include_pix_fmt and pix_fmt:
-        filters.append(f"format={pix_fmt}")
+
+    filters.append("setpts=PTS-STARTPTS")
+    if width == 0 and height == 0 and include_pix_fmt and pix_fmt == "yuv420p" and not use_zscale:
+        # Preserve yuvj420p or yuv420p natively for libx264 without triggering swscaler warnings.
+        filters.append("format=yuv420p|yuvj420p")
+    else:
+        if not use_zscale and needs_swscale:
+            filters.append("scale=in_range=full:out_range=tv")
+        if include_pix_fmt and pix_fmt:
+            filters.append(f"format={pix_fmt}")
     return filters
 
 
@@ -262,7 +285,11 @@ def build_replay_command(
             cmd.extend(["-bsf:v", COPY_SETTS_BSF])
     else:
         scale_filters = build_scale_filters(
-            out_width, out_height, "yuv420p", include_pix_fmt=not has_logo
+            out_width,
+            out_height,
+            "yuv420p",
+            include_pix_fmt=not has_logo,
+            ffmpeg_bin=ffmpeg_bin,
         )
         all_filters = base_filters + scale_filters
         if logo_input_idx is not None:
@@ -287,6 +314,8 @@ def build_replay_command(
             cmd.extend(["-map", "0:v:0", "-vf", ",".join(all_filters)])
 
         cmd.extend([
+            "-fps_mode" if supports_fps_mode(ffmpeg_bin) else "-vsync",
+            "vfr",
             "-c:v",
             "libx264",
             "-preset",

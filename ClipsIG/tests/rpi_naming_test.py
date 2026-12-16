@@ -14,8 +14,8 @@ from replay_manager import (  # noqa: E402
     resolve_press_seconds_map,
     sanitize_cancha_id,
 )
-from stream_common import build_replay_command  # noqa: E402
-from streamer import build_ffmpeg_command  # noqa: E402
+from stream_common import build_replay_command, build_scale_filters  # noqa: E402
+from streamer import CaptureManager, build_ffmpeg_command  # noqa: E402
 
 
 class ClipsIGContractTests(unittest.TestCase):
@@ -94,6 +94,71 @@ class ClipsIGContractTests(unittest.TestCase):
             self.assertIn("-f", cmd)
             self.assertIn("segment", cmd)
             self.assertIn("copy", cmd)
+
+    def test_crop_original_avoids_swscaler_and_sets_vfr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cmd = build_ffmpeg_command(
+                {
+                    "source_mode": "local_file",
+                    "local_video_path": "ejemplo.mp4",
+                    "audio_mode": "camera",
+                    "vf_enabled": True,
+                    "crop_x_pct": 5,
+                    "crop_y_pct": 7,
+                    "crop_w_pct": 92,
+                    "crop_h_pct": 93,
+                    "output_scale": "original",
+                    "replay_buffer_dir": str(Path(tmpdir) / "buf"),
+                }
+            )
+            joined = " ".join(cmd)
+            self.assertNotIn("scale=in_range=full:out_range=tv", joined)
+            self.assertIn("format=yuv420p|yuvj420p", joined)
+            self.assertTrue("-fps_mode vfr" in joined or "-vsync vfr" in joined)
+            self.assertIn("trunc(iw*0.0500/2)*2:trunc(ih*0.0700/2)*2", joined)
+
+        scale_orig = build_scale_filters(0, 0)
+        self.assertEqual(scale_orig, ["setpts=PTS-STARTPTS", "format=yuv420p|yuvj420p"])
+
+    def test_graceful_ffmpeg_termination_writes_q_first(self) -> None:
+        writes: list[str] = []
+
+        class _FakeStdin:
+            def write(self, data: str) -> None:
+                writes.append(data)
+
+            def flush(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        class _FakeProc:
+            def __init__(self) -> None:
+                self.stdin = _FakeStdin()
+                self.terminated = False
+                self.killed = False
+                self.waited_timeout: float | None = None
+
+            def wait(self, timeout: float | None = None) -> int:
+                self.waited_timeout = timeout
+                return 0
+
+            def poll(self) -> int | None:
+                return None
+
+            def terminate(self) -> None:
+                self.terminated = True
+
+            def kill(self) -> None:
+                self.killed = True
+
+        proc = _FakeProc()
+        CaptureManager._terminate_ffmpeg_process(proc)  # type: ignore[arg-type]
+        self.assertEqual(writes, ["q\n"])
+        self.assertIsNotNone(proc.waited_timeout)
+        self.assertFalse(proc.terminated)
+        self.assertFalse(proc.killed)
 
 
 if __name__ == "__main__":

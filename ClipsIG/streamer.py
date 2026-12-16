@@ -172,7 +172,8 @@ def build_pre_filters(cfg: dict) -> list[str]:
     h_pct = max(1.0, min(100.0 - y_pct, float(cfg.get("crop_h_pct", 100))))
     if x_pct > 0 or y_pct > 0 or w_pct < 100 or h_pct < 100:
         vf_filters.append(
-            f"crop=trunc(iw*{w_pct/100:.4f}/2)*2:trunc(ih*{h_pct/100:.4f}/2)*2:iw*{x_pct/100:.4f}:ih*{y_pct/100:.4f}"
+            f"crop=trunc(iw*{w_pct/100:.4f}/2)*2:trunc(ih*{h_pct/100:.4f}/2)*2:"
+            f"trunc(iw*{x_pct/100:.4f}/2)*2:trunc(ih*{y_pct/100:.4f}/2)*2"
         )
     return vf_filters
 
@@ -204,7 +205,10 @@ def build_vf_filters(cfg: dict, preview_target: str = "output", *, include_pix_f
     has_scale = bool(out_scale and out_scale != "original" and "x" in out_scale)
     if has_scale:
         w, h = parse_dimensions(out_scale, default=(1280, 720))
-        return pre + build_scale_filters(w, h, include_pix_fmt=include_pix_fmt)
+        ffmpeg_bin = resolve_ffmpeg_bin(cfg.get("ffmpeg_path", "ffmpeg"))
+        return pre + build_scale_filters(
+            w, h, include_pix_fmt=include_pix_fmt, ffmpeg_bin=ffmpeg_bin
+        )
     return pre
 
 
@@ -220,7 +224,7 @@ def capture_preview_jpeg(cfg: dict, preview_target: str = "output", include_logo
         else None
     )
 
-    cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
+    cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-nostdin"]
     if source_mode == "local_file":
         local_path = resolve_local_video_path(cfg.get("local_video_path"))
         if not local_path.is_file():
@@ -455,16 +459,31 @@ class CaptureManager:
             self.vision.stop()
         return self._stop_ffmpeg_only()
 
+    @staticmethod
+    def _terminate_ffmpeg_process(proc: subprocess.Popen) -> None:
+        """Ask FFmpeg to flush and quit gracefully via 'q', falling back to SIGTERM/SIGKILL."""
+        if proc.stdin is not None:
+            try:
+                proc.stdin.write("q\n")
+                proc.stdin.flush()
+                proc.stdin.close()
+                proc.wait(timeout=2.5)
+                return
+            except (BrokenPipeError, OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
     def _stop_ffmpeg_only(self) -> tuple[bool, str]:
         self._stop_event.set()
         with self._lock:
             if self._process and self._process.poll() is None:
                 self.logger.info("Deteniendo proceso FFmpeg...")
-                self._process.terminate()
-                try:
-                    self._process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    self._process.kill()
+                self._terminate_ffmpeg_process(self._process)
             if self._thread and self._thread.is_alive():
                 self._thread.join(timeout=3)
             self.status = "stopped"
@@ -508,6 +527,7 @@ class CaptureManager:
             try:
                 self._process = subprocess.Popen(
                     cmd,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
@@ -519,12 +539,24 @@ class CaptureManager:
                 assert self._process.stdout is not None
                 for line in self._process.stdout:
                     line = line.strip()
-                    if line:
-                        safe_line = mask_secrets([line], secrets)
-                        ffmpeg_lines.append(safe_line)
-                        self.logger.warning("[ffmpeg] %s", safe_line)
+                    if not line:
+                        continue
+                    safe_line = mask_secrets([line], secrets)
+                    ffmpeg_lines.append(safe_line)
+                    if self._stop_event.is_set() and (
+                        "Immediate exit requested" in safe_line
+                        or "Failure occurred when ending segment" in safe_line
+                        or "Error writing trailer" in safe_line
+                    ):
+                        continue
+                    self.logger.warning("[ffmpeg] %s", safe_line)
 
                 code = self._process.wait()
+                if self._process.stdin is not None:
+                    try:
+                        self._process.stdin.close()
+                    except OSError:
+                        pass
                 if self._stop_event.is_set():
                     break
 
