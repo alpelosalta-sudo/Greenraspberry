@@ -1,8 +1,8 @@
 models:
   detection_model: yolo26n.pt
-  pose_model: yolo11n-pose.pt
+  pose_model: yolo11s-pose.pt
   backend: auto
-  input_size: 640
+  input_size: 960
   person_confidence: 0.1
   max_expected_players: 4
   crop_to_roi: true
@@ -58,10 +58,10 @@ cameras:
 - cancha_id: A
   name: Cancha 1 – Pádel
   enabled: true
-  source_mode: local_file
+  source_mode: rtsp
   local_video_path: ejemplo.mp4
-  rtsp_url: rtsp://admin:TU_PASSWORD@192.168.1.64:554/Streaming/Channels/101
-  ai_rtsp_url: ''
+  rtsp_url: rtsp://admin:Domino1987@192.168.1.224:554/Streaming/Channels/101
+  ai_rtsp_url: rtsp://admin:Domino1987@192.168.1.224:554/Streaming/Channels/101
   audio_mode: camera
   roi_polygon:
   - - 0.2219
