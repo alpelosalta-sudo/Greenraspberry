@@ -14,7 +14,7 @@ from replay_manager import (  # noqa: E402
     resolve_press_seconds_map,
     sanitize_cancha_id,
 )
-from stream_common import build_replay_command, build_scale_filters  # noqa: E402
+from stream_common import build_logo_overlay_steps, build_replay_command, build_scale_filters  # noqa: E402
 from streamer import CaptureManager, build_ffmpeg_command  # noqa: E402
 
 
@@ -119,6 +119,14 @@ class ClipsIGContractTests(unittest.TestCase):
 
         scale_orig = build_scale_filters(0, 0)
         self.assertEqual(scale_orig, ["setpts=PTS-STARTPTS", "format=yuv420p|yuvj420p"])
+
+        scale_for_logo = build_scale_filters(0, 0, include_pix_fmt=False)
+        self.assertEqual(scale_for_logo, ["setpts=PTS-STARTPTS"])
+
+        logo_steps = ";".join(build_logo_overlay_steps("[v_bg]", "[1:v]", "[v_out]"))
+        self.assertIn("format=yuva420p", logo_steps)
+        self.assertIn(":format=yuv420", logo_steps)
+        self.assertNotIn(":format=auto", logo_steps)
 
     def test_graceful_ffmpeg_termination_writes_q_first(self) -> None:
         writes: list[str] = []

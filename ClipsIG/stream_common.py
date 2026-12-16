@@ -131,7 +131,7 @@ def build_scale_filters(
 ) -> list[str]:
     """Build optional scaling/padding filters with normalized timestamps."""
     filters: list[str] = []
-    needs_swscale = width > 0 or not include_pix_fmt or pix_fmt != "yuv420p"
+    needs_swscale = width > 0 or pix_fmt != "yuv420p"
     use_zscale = needs_swscale and supports_zscale(ffmpeg_bin)
     if use_zscale and pix_fmt == "yuv420p":
         filters.extend(["zscale=range=limited", "format=yuv420p"])
@@ -146,9 +146,10 @@ def build_scale_filters(
         filters.append(f"scale={width}:-2:flags=fast_bilinear")
 
     filters.append("setpts=PTS-STARTPTS")
-    if width == 0 and height == 0 and include_pix_fmt and pix_fmt == "yuv420p" and not use_zscale:
-        # Preserve yuvj420p or yuv420p natively for libx264 without triggering swscaler warnings.
-        filters.append("format=yuv420p|yuvj420p")
+    if width == 0 and height == 0 and pix_fmt == "yuv420p" and not use_zscale:
+        # Preserve yuvj420p or yuv420p natively without invoking swscaler.
+        if include_pix_fmt:
+            filters.append("format=yuv420p|yuvj420p")
     else:
         if not use_zscale and needs_swscale:
             filters.append("scale=in_range=full:out_range=tv")
@@ -181,7 +182,7 @@ def build_logo_overlay_steps(
     if target_width > 0:
         logo_px = max(16, int(round(target_width * w_frac)))
         logo_px = logo_px - (logo_px % 2)
-        logo_chain = ["format=rgba", *rot_filters, f"scale={logo_px}:-1:flags=lanczos", "format=rgba"]
+        logo_chain = ["format=rgba", *rot_filters, f"scale={logo_px}:-2:flags=lanczos", "format=yuva420p"]
         steps.append(f"{logo_label}{','.join(logo_chain)}{scaled_label}")
         bg_for_overlay = bg_label
     else:
@@ -195,15 +196,17 @@ def build_logo_overlay_steps(
         else:
             scale_in = logo_label
         steps.append(
-            f"{scale_in}{bg_ref}scale=w=rw*{w_frac:.4f}:h=-1:flags=lanczos,format=rgba{scaled_label}"
+            f"{scale_in}{bg_ref}scale=w=trunc(rw*{w_frac:.4f}/2)*2:h=-2:flags=lanczos,format=yuva420p{scaled_label}"
         )
         bg_for_overlay = bg_main
 
     overlay_expr = (
         f"overlay=x=min(W-w\\,max(0\\,W*{x_frac:.4f})):"
-        f"y=min(H-h\\,max(0\\,H*{y_frac:.4f})):format=auto"
+        f"y=min(H-h\\,max(0\\,H*{y_frac:.4f})):format=yuv420"
     )
-    if pix_fmt:
+    if pix_fmt == "yuv420p":
+        overlay_expr += ",format=yuv420p|yuvj420p"
+    elif pix_fmt:
         overlay_expr += f",format={pix_fmt}"
     steps.append(f"{bg_for_overlay}{scaled_label}{overlay_expr}{out_label}")
     return steps
