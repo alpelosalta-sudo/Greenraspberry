@@ -1,6 +1,6 @@
 models:
   detection_model: yolo26n.pt
-  pose_model: yolo11s-pose.pt
+  pose_model: yolo11n-pose.pt
   backend: auto
   input_size: 960
   person_confidence: 0.1

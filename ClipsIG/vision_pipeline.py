@@ -14,10 +14,10 @@ from urllib.parse import urlsplit
 if sys.platform.startswith("linux"):
     # Cap OpenMP/BLAS pools and disable spin-waiting before importing numpy/cv2/torch/ultralytics
     # so RPi5 desktop/FFmpeg/RTSP threads are not starved by busy-wait loops.
-    os.environ.setdefault("OMP_NUM_THREADS", "2")
-    os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
-    os.environ.setdefault("MKL_NUM_THREADS", "2")
-    os.environ.setdefault("NUMEXPR_NUM_THREADS", "2")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("MKL_NUM_THREADS", "1")
+    os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
     os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
 import cv2
@@ -126,7 +126,7 @@ class ModelRegistry:
                     try:
                         import torch  # type: ignore
 
-                        torch.set_num_threads(max(1, min(2, (os.cpu_count() or 2))))
+                        torch.set_num_threads(1)
                         torch.set_num_interop_threads(1)
                     except Exception:
                         pass
