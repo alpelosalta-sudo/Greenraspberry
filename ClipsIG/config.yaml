@@ -61,7 +61,7 @@ cameras:
   source_mode: rtsp
   local_video_path: ejemplo.mp4
   rtsp_url: rtsp://admin:Domino1987@192.168.1.224:554/Streaming/Channels/101
-  ai_rtsp_url: rtsp://admin:Domino1987@192.168.1.224:554/Streaming/Channels/101
+  ai_rtsp_url: ''
   audio_mode: camera
   roi_polygon:
   - - 0.2219
