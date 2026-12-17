@@ -11,6 +11,15 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+if sys.platform.startswith("linux"):
+    # Cap OpenMP/BLAS pools and disable spin-waiting before importing numpy/cv2/torch/ultralytics
+    # so RPi5 desktop/FFmpeg/RTSP threads are not starved by busy-wait loops.
+    os.environ.setdefault("OMP_NUM_THREADS", "2")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+    os.environ.setdefault("MKL_NUM_THREADS", "2")
+    os.environ.setdefault("NUMEXPR_NUM_THREADS", "2")
+    os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+
 import cv2
 import numpy as np
 import supervision as sv
@@ -118,6 +127,7 @@ class ModelRegistry:
                         import torch  # type: ignore
 
                         torch.set_num_threads(max(1, min(2, (os.cpu_count() or 2))))
+                        torch.set_num_interop_threads(1)
                     except Exception:
                         pass
                     try:
@@ -274,6 +284,7 @@ class CourtAIWorker:
         }
         self._capture_thread: threading.Thread | None = None
         self._ai_thread: threading.Thread | None = None
+        self._first_inference_logged: bool = False
         self.last_error: str = ""
 
     def apply_runtime_config(self, global_cfg: dict[str, Any]) -> None:
@@ -514,6 +525,15 @@ class CourtAIWorker:
         self.occupancy.update(occ_inputs, w, h, ts)
         events = self.gesture_detector.update(gesture_inputs, ts)
         t_total = (time.perf_counter() - t0) * 1000.0
+        if not self._first_inference_logged:
+            self._first_inference_logged = True
+            self.logger.info(
+                "Primera inferencia IA completada Cancha %s (%.0f ms, imgsz=%d, personas=%d)",
+                self.cancha_id,
+                t_inf,
+                self.input_size,
+                persons_detected,
+            )
 
         # Snapshot annotations for live video & diagnostic overlay
         ann_persons = []
@@ -599,7 +619,7 @@ class CourtAIWorker:
                     self.logger.exception("Error en inferencia IA Cancha %s: %s", self.cancha_id, exc)
 
             elapsed = time.monotonic() - cycle_start
-            sleep_for = max(0.02, interval - elapsed)
+            sleep_for = max(0.15, interval - elapsed) if sys.platform.startswith("linux") else max(0.02, interval - elapsed)
             if self._stop_event.wait(sleep_for):
                 break
 

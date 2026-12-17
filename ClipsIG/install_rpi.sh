@@ -7,7 +7,7 @@ sudo apt-get install -y ffmpeg python3 python3-pip python3-gpiozero python3-lgpi
 
 echo "=== Instalando dependencias Python de IA (PyTorch CPU + Ultralytics / Supervision / Trackers) ==="
 python3 -m pip install --break-system-packages --upgrade torch torchvision --index-url https://download.pytorch.org/whl/cpu || true
-python3 -m pip install --break-system-packages --upgrade ultralytics supervision trackers ncnn || true
+python3 -m pip install --break-system-packages --upgrade ultralytics supervision trackers ncnn pnnx || true
 
 if command -v timedatectl >/dev/null 2>&1; then
   sudo timedatectl set-timezone America/Argentina/Salta || true
